@@ -254,6 +254,30 @@ blueprint:
               filter:
                 - domain: sensor
                   device_class: timestamp
+        scene_retries:
+          name: Scene retries
+          description: >-
+            Re-activate the scene this many times, a few seconds apart, to
+            catch lights that missed the command (e.g. on a weak Zigbee or
+            Thread link). Home Assistant only re-sends to lights that are not
+            yet in the scene's state. A new press cancels pending retries;
+            changes made to the scene's lights in the meantime by other means
+            are undone. 0 turns this off.
+          default: 0
+          selector:
+            number:
+              min: 0
+              max: 3
+        scene_retry_delay:
+          name: Scene retry delay
+          description: Time before each retry.
+          default: 3
+          selector:
+            number:
+              min: 0.5
+              max: 10
+              step: 0.5
+              unit_of_measurement: s
 
 mode: restart
 max_exceeded: silent
@@ -284,6 +308,12 @@ variables:
   scene_down_tap: !input scene_down_tap
   scene_left_tap: !input scene_left_tap
   scene_right_tap: !input scene_right_tap
+  scene_retries: !input scene_retries
+  scene_retry_delay: !input scene_retry_delay
+  retry_scenes: >-
+    {{ (scene_cycle | default([], true))
+       + ([scene_up_tap, scene_down_tap, scene_left_tap, scene_right_tap]
+          | select | list) }}
   action_up_tap: !input action_up_tap
   action_up_hold: !input action_up_hold
   action_up_release: !input action_up_release
@@ -331,6 +361,8 @@ conditions:
          or (as_timestamp(now()) - as_timestamp(states(uptime_sensor), 0)) > 60 }}
 
 actions:
+  - variables:
+      run_start: "{{ as_timestamp(now()) }}"
   - choose:
       # ---------------------------------------------------------------- up tap
       - conditions: "{{ key == 'up_tap' }}"
@@ -479,3 +511,49 @@ actions:
                                   {% set hi = state_attr(repeat.item, 'max_color_temp_kelvin') | int(6500) %}
                                   {{ [lo, [hi, k + delta_k] | min] | max }}
                                 transition: "{{ transition }}"
+  # --------------------------------------------------------- scene retry
+  - variables:
+      applied_scene: >-
+        {% set ns = namespace(scene='', ts=run_start) %}
+        {% for s in retry_scenes %}
+          {% set ts = as_timestamp(states(s), 0) %}
+          {% if ts >= ns.ts %}{% set ns.scene = s %}{% set ns.ts = ts %}{% endif %}
+        {% endfor %}
+        {{ ns.scene }}
+  - alias: Re-activate the scene for lights that missed it
+    if: "{{ scene_retries | int(0) > 0 and applied_scene | count > 0 }}"
+    then:
+      - repeat:
+          count: "{{ scene_retries | int(0) }}"
+          sequence:
+            - variables:
+                retry_at: "{{ as_timestamp(now()) + scene_retry_delay | float(3) }}"
+            # Wait out the delay, but give way at once to a new press. The
+            # releases of the press that activated the scene don't count.
+            - repeat:
+                sequence:
+                  - wait_for_trigger:
+                      - trigger: state
+                        entity_id: !input up_buttons
+                      - trigger: state
+                        entity_id: !input down_buttons
+                      - trigger: state
+                        entity_id: !input left_buttons
+                      - trigger: state
+                        entity_id: !input right_buttons
+                    timeout:
+                      seconds: "{{ [retry_at - as_timestamp(now()), 0] | max }}"
+                    continue_on_timeout: true
+                  - if: >-
+                      {{ wait.trigger is not none and (wait.trigger.to_state is none
+                         or wait.trigger.to_state.attributes.get('event_type')
+                            not in ['short_release', 'long_release', 'repeat', 'multi_press_ongoing']) }}
+                    then:
+                      - stop: A new press took over
+                until: "{{ as_timestamp(now()) >= retry_at }}"
+            - action: scene.turn_on
+              target:
+                entity_id: "{{ applied_scene }}"
+              data:
+                transition: "{{ transition }}"
+              continue_on_error: true

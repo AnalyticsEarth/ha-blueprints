@@ -92,6 +92,21 @@ class Harness:
         base.update(attrs)
         self.hass.states.async_set(entity_id, state, base)
 
+    def live_scenes(self) -> None:
+        """Make scene.turn_on record its activation time, like real scenes do."""
+        calls = self.calls["scene.turn_on"]
+
+        async def handler(call: ServiceCall) -> None:
+            calls.append(call)
+            for entity_id in call.data["entity_id"]:
+                self.hass.states.async_set(entity_id, dt_util.utcnow().isoformat())
+
+        self.hass.services.async_register("scene", "turn_on", handler)
+
+    def scenes(self) -> list[str]:
+        """Scenes activated so far, in order."""
+        return [c.data["entity_id"][0] for c in self.calls["scene.turn_on"]]
+
     def count(self, service: str) -> int:
         return len(self.calls[service])
 

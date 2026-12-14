@@ -178,3 +178,31 @@ async def test_only_on_button_configured(ha):
     await ha.setup(BP, {"on_buttons": [ON], "lights": ["light.a"]})
     await _tap(ha, ON)
     assert ha.count("light.turn_on") == 1
+
+
+async def test_up_down_scenes_replace_dimming(ha):
+    await _setup(ha, scene_up_tap="scene.bright", scene_down_tap="scene.dim",
+                 scene_up_hold="scene.energise", scene_down_hold="scene.night")
+    await _tap(ha, UP)
+    assert ha.last("scene.turn_on")["entity_id"] == ["scene.bright"]
+    await _tap(ha, DOWN)
+    assert ha.last("scene.turn_on")["entity_id"] == ["scene.dim"]
+    assert ha.count("light.turn_on") == 0
+    ha.reset()
+    for button, scene in ((UP, "scene.energise"), (DOWN, "scene.night")):
+        await ha.press(button, "initial_press", after=3)
+        await ha.press(button, "long_press", after=1.01)
+        await ha.press(button, "repeat", after=0.001)
+        await ha.press(button, "long_release", after=1.0)
+        assert ha.last("scene.turn_on")["entity_id"] == [scene]
+    # fast taps: each hold runs the tap scene first, then the hold scene
+    assert [c.data["entity_id"][0] for c in ha.calls["scene.turn_on"]] == [
+        "scene.bright", "scene.energise", "scene.dim", "scene.night"]
+    assert ha.count("light.turn_on") == 0
+
+
+async def test_on_scene_without_cycle(ha):
+    await _setup(ha, scene_on_tap="scene.welcome")
+    await _tap(ha, ON)  # light.a is on: no cycle, so the On scene still applies
+    assert ha.last("scene.turn_on")["entity_id"] == ["scene.welcome"]
+    assert ha.count("light.turn_on") == 0

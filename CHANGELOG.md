@@ -1,5 +1,23 @@
 # Changelog
 
+## 2026-12-14 (all remotes)
+
+### Added
+
+- **All remote blueprints**: optional *Scene retries* and *Scene retry delay*
+  (under *Advanced*). After a scene is activated, the blueprint re-activates
+  it a few seconds later so lights that missed the command catch up; Home
+  Assistant only re-sends to lights not yet in the scene's state. A new press
+  cancels pending retries. Off by default.
+
+## 2026-11-14 (Philips Hue)
+
+### Added
+
+- **Philips Hue dimmer switch RWL020 / RWL021**: tap and hold scenes for the
+  Up and Down buttons, so all four buttons can activate a scene on tap and on
+  hold. Setting one replaces the default dimming for that gesture.
+
 ## 2026-11-08 (Philips Hue)
 
 ### Added

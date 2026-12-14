@@ -236,6 +236,30 @@ blueprint:
               filter:
                 - domain: sensor
                   device_class: timestamp
+        scene_retries:
+          name: Scene retries
+          description: >-
+            Re-activate the scene this many times, a few seconds apart, to
+            catch lights that missed the command (e.g. on a weak Zigbee or
+            Thread link). Home Assistant only re-sends to lights that are not
+            yet in the scene's state. A new press cancels pending retries;
+            changes made to the scene's lights in the meantime by other means
+            are undone. 0 turns this off.
+          default: 0
+          selector:
+            number:
+              min: 0
+              max: 3
+        scene_retry_delay:
+          name: Scene retry delay
+          description: Time before each retry.
+          default: 3
+          selector:
+            number:
+              min: 0.5
+              max: 10
+              step: 0.5
+              unit_of_measurement: s
 
 mode: restart
 max_exceeded: silent
@@ -261,6 +285,12 @@ variables:
   scene_b2_single: !input scene_b2_single
   scene_b2_double: !input scene_b2_double
   scene_b2_hold: !input scene_b2_hold
+  scene_retries: !input scene_retries
+  scene_retry_delay: !input scene_retry_delay
+  retry_scenes: >-
+    {{ (scene_cycle | default([], true))
+       + ([scene_b1_single, scene_b1_double, scene_b1_hold, scene_b2_single, scene_b2_double, scene_b2_hold]
+          | select | list) }}
   action_b1_single: !input action_b1_single
   action_b1_double: !input action_b1_double
   action_b1_hold: !input action_b1_hold
@@ -321,6 +351,8 @@ conditions:
          or (as_timestamp(now()) - as_timestamp(states(uptime_sensor), 0)) > 60 }}
 
 actions:
+  - variables:
+      run_start: "{{ as_timestamp(now()) }}"
   - choose:
       # ------------------------------------------------------- custom actions
       - conditions: "{{ custom_action and key == 'b1_single' }}"
@@ -431,3 +463,45 @@ actions:
               until:
                 - condition: template
                   value_template: "{{ repeat.index >= max_steps }}"
+  # --------------------------------------------------------- scene retry
+  - variables:
+      applied_scene: >-
+        {% set ns = namespace(scene='', ts=run_start) %}
+        {% for s in retry_scenes %}
+          {% set ts = as_timestamp(states(s), 0) %}
+          {% if ts >= ns.ts %}{% set ns.scene = s %}{% set ns.ts = ts %}{% endif %}
+        {% endfor %}
+        {{ ns.scene }}
+  - alias: Re-activate the scene for lights that missed it
+    if: "{{ scene_retries | int(0) > 0 and applied_scene | count > 0 }}"
+    then:
+      - repeat:
+          count: "{{ scene_retries | int(0) }}"
+          sequence:
+            - variables:
+                retry_at: "{{ as_timestamp(now()) + scene_retry_delay | float(3) }}"
+            # Wait out the delay, but give way at once to a new press. The
+            # releases of the press that activated the scene don't count.
+            - repeat:
+                sequence:
+                  - wait_for_trigger:
+                      - trigger: state
+                        entity_id: !input button1
+                      - trigger: state
+                        entity_id: !input button2
+                    timeout:
+                      seconds: "{{ [retry_at - as_timestamp(now()), 0] | max }}"
+                    continue_on_timeout: true
+                  - if: >-
+                      {{ wait.trigger is not none and (wait.trigger.to_state is none
+                         or wait.trigger.to_state.attributes.get('event_type')
+                            not in ['short_release', 'long_release', 'repeat', 'multi_press_ongoing']) }}
+                    then:
+                      - stop: A new press took over
+                until: "{{ as_timestamp(now()) >= retry_at }}"
+            - action: scene.turn_on
+              target:
+                entity_id: "{{ applied_scene }}"
+              data:
+                transition: "{{ transition }}"
+              continue_on_error: true

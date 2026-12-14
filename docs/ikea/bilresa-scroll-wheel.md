@@ -60,6 +60,23 @@ actions receive `steps`, the number of notches turned.
   blueprint will be updated if Home Assistant adds native support.
 - **Phantom events at startup:** see the *Advanced → Uptime sensor* option.
 
+## Scene retry
+
+If a light sometimes misses a scene (a weak Zigbee or Thread link, or a bulb
+that drops off the network for a moment), set *Advanced → Scene retries*. The
+blueprint then re-activates the scene that many times, *Scene retry delay*
+seconds apart (default 3 s). Home Assistant only re-sends commands to lights
+that are not already in the scene's state, so the lights that worked are not
+touched again.
+
+- A new press on any of the remote's buttons cancels pending retries. The
+  release events of the press that activated the scene do not.
+- Retries cover scenes (including the scene cycle), not the default light
+  actions or custom actions. To retry a plain *lights off*, use an off scene.
+- A change made to the scene's lights by other means during the retry window
+  (an app, another automation) is undone by the retry.
+- Off (0) by default.
+
 ## Custom action variables
 
 | Variable | Values |

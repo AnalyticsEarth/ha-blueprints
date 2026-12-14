@@ -32,7 +32,10 @@ through the **Philips Hue** integration.
 | Off | Tap | Lights off |
 | Off | Hold | Scene / custom action only |
 
-For every gesture: **custom action → scene → default**.
+For every gesture: **custom action → scene → default**. Each of the four
+buttons has a tap and a hold scene, so you can, for example, set scenes on Up
+and Down instead of using them for dimming. If *Respond on press* is on, a
+hold runs the button's tap scene first, then its hold scene.
 
 **Scene cycle:** this works like the Hue app. When the lights are off, On
 re-activates the scene used most recently (or the *On scene* if you set one).
@@ -67,6 +70,23 @@ The same capture is replayed in [`tests/test_hue.py`](../../tests/test_hue.py).
   "hue" button) has a different layout. It needs its own blueprint.
 - Switches paired directly to Zigbee (ZHA / Zigbee2MQTT) rather than a Hue
   Bridge report events differently and won't appear in the entity pickers.
+
+## Scene retry
+
+If a light sometimes misses a scene (a weak Zigbee or Thread link, or a bulb
+that drops off the network for a moment), set *Advanced → Scene retries*. The
+blueprint then re-activates the scene that many times, *Scene retry delay*
+seconds apart (default 3 s). Home Assistant only re-sends commands to lights
+that are not already in the scene's state, so the lights that worked are not
+touched again.
+
+- A new press on any of the remote's buttons cancels pending retries. The
+  release events of the press that activated the scene do not.
+- Retries cover scenes (including the scene cycle), not the default light
+  actions or custom actions. To retry a plain *lights off*, use an off scene.
+- A change made to the scene's lights by other means during the retry window
+  (an app, another automation) is undone by the retry.
+- Off (0) by default.
 
 ## Custom action variables
 
