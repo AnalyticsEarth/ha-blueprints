@@ -1,5 +1,20 @@
 # Changelog
 
+## 2026-12-20 (energy)
+
+### Added
+
+- **Home battery off-peak charge and export cycle**: one automation that runs
+  a home battery through the night via its backup reserve. It charges, then
+  exports down to a floor that rises with the time left, then charges again
+  so it is full by the end of the window. It charges outside the window only
+  during smart-charging slots, and pauses the EV charger while exporting
+  (even during a slot). It re-checks every 5 minutes, re-sends the reserve
+  when a cloud reading is stale or the battery isn't doing what it should,
+  and can refresh Intelligent Octopus dispatches within the integration's
+  rate limit. After plug-in, it refreshes in a burst over the first 10
+  minutes while Octopus sets the schedule, then every 15 minutes.
+
 ## 2026-12-14 (all remotes)
 
 ### Added

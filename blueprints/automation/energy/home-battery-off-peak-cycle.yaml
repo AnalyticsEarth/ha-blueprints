@@ -1,0 +1,599 @@
+blueprint:
+  name: Home battery off-peak charge and export cycle
+  author: AnalyticsEarth
+  description: >-
+    Runs a home battery (for example a Tesla Powerwall) through the night by
+    changing its backup reserve, and pauses an EV charger while the battery
+    exports so the battery never charges the car.
+
+
+    **Each night, inside the off-peak window:** charge the battery to the
+    target, export down to a floor that rises through the night, then charge
+    to the target again by the end of the window. The floor is the lowest
+    level from which the battery can still reach the target in the time left,
+    at the charge rate you give plus a safety margin.
+
+
+    **Outside the window:** the battery charges only while a smart-tariff
+    slot is active (for example an Intelligent Octopus car-charging dispatch,
+    which makes the whole house off-peak). Otherwise the reserve goes to the
+    idle level.
+
+
+    **Optional evening export:** at a set time before the window, if the
+    battery is above a threshold, export until the window starts.
+
+
+    The automation re-checks every 5 minutes and corrects the reserve if the
+    battery is not doing what it should, so a missed or failed cloud call is
+    retried. It needs one dropdown helper to remember the night's phase.
+
+
+    Docs: https://github.com/AnalyticsEarth/ha-blueprints/blob/main/docs/energy/home-battery-off-peak-cycle.md
+  source_url: https://github.com/AnalyticsEarth/ha-blueprints/blob/main/blueprints/automation/energy/home-battery-off-peak-cycle.yaml
+  domain: automation
+  homeassistant:
+    min_version: "2024.10.0"
+  input:
+    battery:
+      name: Battery
+      icon: mdi:home-battery
+      input:
+        soc_sensor:
+          name: Battery charge sensor
+          description: The battery's state of charge, in %.
+          selector:
+            entity:
+              filter:
+                - domain: sensor
+                  device_class: battery
+        reserve_number:
+          name: Backup reserve
+          description: >-
+            The battery's backup reserve setting (%). Raising it above the
+            current charge makes the battery charge from the grid; lowering it
+            lets the battery discharge and export.
+          selector:
+            entity:
+              filter:
+                - domain: number
+        battery_power_sensor:
+          name: Battery power sensor (optional)
+          description: >-
+            Used to check that the battery is really charging or exporting, and
+            to re-send the reserve if it is not. Recommended for cloud
+            integrations whose reserve reading can lag.
+          default: []
+          selector:
+            entity:
+              filter:
+                - domain: sensor
+                  device_class: power
+        charging_is_negative:
+          name: Charging power is negative
+          description: >-
+            On if the power sensor reads below zero while the battery charges
+            (Tesla Fleet does).
+          default: true
+          selector:
+            boolean: {}
+        power_unit_kw:
+          name: Power sensor is in kW
+          description: Off if the power sensor reports W.
+          default: true
+          selector:
+            boolean: {}
+    window:
+      name: Off-peak window and slots
+      icon: mdi:clock-time-eleven-outline
+      input:
+        window_start:
+          name: Off-peak window start
+          default: "23:30:00"
+          selector:
+            time: {}
+        window_end:
+          name: Off-peak window end
+          default: "05:30:00"
+          selector:
+            time: {}
+        slot_sensor:
+          name: Smart-charging slot sensor (optional)
+          description: >-
+            Binary sensor that is on while an extra off-peak slot is active,
+            such as Octopus Energy's *Intelligent dispatching* sensor. Outside
+            the window the battery charges only while it is on.
+          default: []
+          selector:
+            entity:
+              filter:
+                - domain: binary_sensor
+    car:
+      name: EV charger
+      icon: mdi:ev-station
+      input:
+        car_switch:
+          name: Charger switch (optional)
+          description: >-
+            Switch that allows or pauses charging. It is turned off whenever
+            the battery exports, including during a smart-charging slot, and
+            turned on when the battery starts charging.
+          default: []
+          selector:
+            entity:
+              filter:
+                - domain: switch
+        pause_car_when_idle:
+          name: Pause the charger when off-peak ends
+          description: >-
+            Turn the charger off when a slot or the window ends. The charger is
+            not forced off again afterwards, so plugging in still works.
+          default: true
+          selector:
+            boolean: {}
+    plan:
+      name: Charge plan
+      icon: mdi:chart-timeline-variant
+      input:
+        target_soc:
+          name: Target charge
+          description: Charge the battery must reach by the end of the window.
+          default: 100
+          selector:
+            number:
+              min: 50
+              max: 100
+              unit_of_measurement: "%"
+        charge_rate:
+          name: Charge rate
+          description: >-
+            How fast the battery charges from the grid, in % per hour. Use a
+            little less than you measure (a 13.5 kWh battery charging at 5 kW
+            gains about 33 %/h).
+          default: 30
+          selector:
+            number:
+              min: 5
+              max: 100
+              unit_of_measurement: "%/h"
+        margin_minutes:
+          name: Safety margin
+          description: Plan to reach the target this long before the window ends.
+          default: 20
+          selector:
+            number:
+              min: 0
+              max: 120
+              unit_of_measurement: min
+        min_export:
+          name: Smallest export worth doing
+          description: >-
+            Skip the export when the battery could only export less than this
+            before it must charge again.
+          default: 10
+          selector:
+            number:
+              min: 0
+              max: 100
+              unit_of_measurement: "%"
+        idle_reserve:
+          name: Idle reserve
+          description: >-
+            Reserve outside charging periods, and the lowest the export floor
+            may go.
+          default: 0
+          selector:
+            number:
+              min: 0
+              max: 100
+              unit_of_measurement: "%"
+    evening:
+      name: Evening export
+      icon: mdi:weather-night
+      collapsed: true
+      input:
+        evening_export:
+          name: Export in the evening
+          description: >-
+            At the time below, if the battery is above the threshold, pause the
+            charger and export until the window starts.
+          default: false
+          selector:
+            boolean: {}
+        evening_export_time:
+          name: Evening export time
+          default: "22:30:00"
+          selector:
+            time: {}
+        evening_export_soc:
+          name: Evening export threshold
+          default: 40
+          selector:
+            number:
+              min: 0
+              max: 100
+              unit_of_measurement: "%"
+    state:
+      name: Phase helper
+      icon: mdi:form-dropdown
+      input:
+        phase_helper:
+          name: Phase helper
+          description: >-
+            A dropdown helper with the options idle, slot_charge,
+            evening_export, charge, export and final_charge. The automation
+            uses it to remember where it is in the night.
+          selector:
+            entity:
+              filter:
+                - domain: input_select
+    octopus:
+      name: Octopus dispatch refresh
+      icon: mdi:refresh
+      collapsed: true
+      input:
+        refresh_dispatches:
+          name: Refresh Intelligent Octopus dispatches
+          description: >-
+            Call octopus_energy.refresh_intelligent_dispatches on the slot
+            sensor. After the car is plugged in it refreshes 7 times in the
+            first 10 minutes, while Octopus sets the schedule (0.5, 1.5, 2.5,
+            3.5, 5, 7.5 and 10 minutes). After that it refreshes every 15
+            minutes while the car is plugged in. It also refreshes when the
+            car is unplugged and when the charge mode changes. This stays
+            under the integration's limit of 20 refreshes an hour.
+          default: false
+          selector:
+            boolean: {}
+        car_plugged_sensor:
+          name: Car plugged-in sensor
+          default: []
+          selector:
+            entity:
+              filter:
+                - domain: binary_sensor
+        charge_mode_select:
+          name: Charger mode select (optional)
+          default: []
+          selector:
+            entity:
+              filter:
+                - domain: select
+    custom:
+      name: Custom actions
+      icon: mdi:script-text-outline
+      collapsed: true
+      input:
+        shortfall_action:
+          name: When the battery misses its target
+          description: >-
+            Runs at the end of the window if the battery is more than 2 %
+            below the target. Variables: `soc`, `target`.
+          default: []
+          selector:
+            action: {}
+    advanced:
+      name: Advanced
+      icon: mdi:cog
+      collapsed: true
+      input:
+        reserve_step:
+          name: Export reserve step
+          description: >-
+            The export reserve follows the rising floor in steps of this size,
+            so it is not re-sent every few minutes.
+          default: 5
+          selector:
+            number:
+              min: 1
+              max: 25
+              unit_of_measurement: "%"
+        full_tolerance:
+          name: Full tolerance
+          description: Treat the battery as full when it is this close to the target.
+          default: 1
+          selector:
+            number:
+              min: 0
+              max: 10
+              step: 0.5
+              unit_of_measurement: "%"
+        verify_minutes:
+          name: Re-send after
+          description: >-
+            If the battery has not started charging or exporting this long
+            after a phase change, re-send the reserve (then again at each
+            5-minute check).
+          default: 10
+          selector:
+            number:
+              min: 5
+              max: 60
+              unit_of_measurement: min
+        car_retry_seconds:
+          name: Charger retry wait
+          description: Wait this long for the charger switch to change before trying again.
+          default: 30
+          selector:
+            number:
+              min: 0
+              max: 300
+              unit_of_measurement: s
+
+mode: queued
+max: 5
+max_exceeded: silent
+
+triggers:
+  - trigger: time_pattern
+    minutes: "/5"
+    id: tick
+  - trigger: time
+    at: !input window_start
+    id: window_start
+  - trigger: time
+    at: !input window_end
+    id: window_end
+  - trigger: time
+    at: !input evening_export_time
+    id: evening_start
+  - trigger: state
+    entity_id: !input slot_sensor
+    to: ["on", "off"]
+    id: slot
+  - trigger: homeassistant
+    event: start
+    id: ha_start
+  # After plug-in Octopus takes a few minutes to publish the schedule, so
+  # refresh in a short burst (0.5, 1.5, 2.5, 3.5, 5, 7.5 and 10 minutes).
+  # Each trigger fires once per plug-in, and only if the car is still plugged in.
+  - trigger: state
+    entity_id: !input car_plugged_sensor
+    from: "off"
+    to: "on"
+    for: {seconds: 30}
+    id: refresh
+  - trigger: state
+    entity_id: !input car_plugged_sensor
+    from: "off"
+    to: "on"
+    for: {seconds: 90}
+    id: refresh
+  - trigger: state
+    entity_id: !input car_plugged_sensor
+    from: "off"
+    to: "on"
+    for: {seconds: 150}
+    id: refresh
+  - trigger: state
+    entity_id: !input car_plugged_sensor
+    from: "off"
+    to: "on"
+    for: {seconds: 210}
+    id: refresh
+  - trigger: state
+    entity_id: !input car_plugged_sensor
+    from: "off"
+    to: "on"
+    for: {minutes: 5}
+    id: refresh
+  - trigger: state
+    entity_id: !input car_plugged_sensor
+    from: "off"
+    to: "on"
+    for: {seconds: 450}
+    id: refresh
+  - trigger: state
+    entity_id: !input car_plugged_sensor
+    from: "off"
+    to: "on"
+    for: {minutes: 10}
+    id: refresh
+  - trigger: state
+    entity_id: !input car_plugged_sensor
+    from: "on"
+    to: "off"
+    for: {seconds: 30}
+    id: refresh
+  - trigger: state
+    entity_id: !input charge_mode_select
+    not_to: ["unknown", "unavailable"]
+    id: refresh
+  - trigger: time_pattern
+    minutes: "/15"
+    id: refresh_tick
+
+variables:
+  soc_entity: !input soc_sensor
+  reserve_entity: !input reserve_number
+  power_raw: !input battery_power_sensor
+  charging_is_negative: !input charging_is_negative
+  power_unit_kw: !input power_unit_kw
+  window_start_txt: !input window_start
+  window_end_txt: !input window_end
+  slot_raw: !input slot_sensor
+  car_raw: !input car_switch
+  pause_car_when_idle: !input pause_car_when_idle
+  target: !input target_soc
+  rate: !input charge_rate
+  margin: !input margin_minutes
+  min_export: !input min_export
+  idle_reserve: !input idle_reserve
+  evening_export: !input evening_export
+  evening_txt: !input evening_export_time
+  evening_soc: !input evening_export_soc
+  phase_entity: !input phase_helper
+  refresh_dispatches: !input refresh_dispatches
+  plugged_raw: !input car_plugged_sensor
+  reserve_step: !input reserve_step
+  full_tolerance: !input full_tolerance
+  verify_minutes: !input verify_minutes
+  car_retry_seconds: !input car_retry_seconds
+
+  power_entity: "{{ power_raw if power_raw is string else (power_raw | first | default('')) }}"
+  slot_entity: "{{ slot_raw if slot_raw is string else (slot_raw | first | default('')) }}"
+  car_entity: "{{ car_raw if car_raw is string else (car_raw | first | default('')) }}"
+  plugged_entity: "{{ plugged_raw if plugged_raw is string else (plugged_raw | first | default('')) }}"
+
+  # Minutes since local midnight, and the window in the same units.
+  now_min: "{{ now().hour * 60 + now().minute + now().second / 60 }}"
+  ws_min: "{{ (window_start_txt.split(':')[0] | int) * 60 + (window_start_txt.split(':')[1] | int) }}"
+  we_min: "{{ (window_end_txt.split(':')[0] | int) * 60 + (window_end_txt.split(':')[1] | int) }}"
+  ev_min: "{{ (evening_txt.split(':')[0] | int) * 60 + (evening_txt.split(':')[1] | int) }}"
+  window_len: "{{ (we_min - ws_min) % 1440 }}"
+  since_start: "{{ (now_min - ws_min) % 1440 }}"
+  in_window: "{{ since_start < window_len }}"
+  minutes_left: "{{ (window_len - since_start) if in_window else 0 }}"
+  in_evening: >-
+    {{ evening_export and not in_window
+       and ((now_min - ev_min) % 1440) < ((ws_min - ev_min) % 1440) }}
+
+  soc: "{{ states(soc_entity) | float(-1) }}"
+  soc_ok: "{{ soc >= 0 }}"
+  slot_on: "{{ slot_entity != '' and is_state(slot_entity, 'on') }}"
+  phase: "{{ states(phase_entity) }}"
+
+  # Lowest charge from which the target is still reachable by the end of
+  # the window (minus the margin), at the given charge rate.
+  floor_raw: "{{ target - rate * (minutes_left - margin) / 60 }}"
+  needed_minutes: "{{ (target - soc) / rate * 60 + margin }}"
+
+  next_phase: >-
+    {% set p = phase %}
+    {% if in_window %}
+      {% if p not in ['charge', 'export', 'final_charge'] %}{% set p = 'charge' %}{% endif %}
+      {% if soc_ok %}
+        {% if p == 'charge' %}
+          {% if soc >= target - full_tolerance %}
+            {% set p = 'export' if soc - [floor_raw, idle_reserve] | max >= min_export else 'final_charge' %}
+          {% elif needed_minutes >= minutes_left %}
+            {% set p = 'final_charge' %}
+          {% endif %}
+        {% elif p == 'export' and soc <= floor_raw + 1 %}
+          {% set p = 'final_charge' %}
+        {% endif %}
+      {% endif %}
+    {% elif in_evening and (p == 'evening_export'
+          or (trigger.id == 'evening_start' and soc_ok and soc >= evening_soc)) %}
+      {% set p = 'evening_export' %}
+    {% elif slot_on %}
+      {% set p = 'slot_charge' %}
+    {% else %}
+      {% set p = 'idle' %}
+    {% endif %}
+    {{ p }}
+  phase_changed: "{{ next_phase != phase }}"
+  charging_phase: "{{ next_phase in ['slot_charge', 'charge', 'final_charge'] }}"
+  exporting_phase: "{{ next_phase in ['export', 'evening_export'] }}"
+
+  export_reserve: >-
+    {% set f = (floor_raw / reserve_step) | round(0, 'floor') * reserve_step %}
+    {{ [[f, idle_reserve] | max, target] | min | int }}
+  desired_reserve: >-
+    {% if charging_phase %}100{% elif next_phase == 'export' %}{{ export_reserve }}{% else %}{{ idle_reserve | int }}{% endif %}
+  reserve_now: "{{ states(reserve_entity) | float(-1) }}"
+
+  # Battery power in kW, positive = discharging.
+  discharge_kw: >-
+    {% if power_entity == '' or states(power_entity) | float('x') == 'x' %}none{% else %}
+    {% set p = states(power_entity) | float / (1 if power_unit_kw else 1000) %}
+    {{ -p if not charging_is_negative else p }}{% endif %}
+  phase_age_min: >-
+    {{ ((now() - states[phase_entity].last_changed).total_seconds() / 60) if states[phase_entity] else 0 }}
+  misbehaving: >-
+    {% if phase_changed or discharge_kw == 'none' or phase_age_min < verify_minutes %}false
+    {% elif charging_phase %}{{ soc_ok and soc < target - 2 and -(discharge_kw | float) < 0.3 }}
+    {% elif exporting_phase %}{{ soc_ok and soc > desired_reserve | float + 3 and discharge_kw | float < 0.3 }}
+    {% else %}false{% endif %}
+  send_reserve: >-
+    {{ phase_changed or reserve_now != desired_reserve | float or misbehaving }}
+  car_off_needed: >-
+    {{ car_entity != '' and not is_state(car_entity, 'off')
+       and (exporting_phase or (phase_changed and next_phase == 'idle' and pause_car_when_idle)) }}
+  car_on_needed: >-
+    {{ car_entity != '' and charging_phase and phase_changed and not is_state(car_entity, 'on') }}
+
+actions:
+  - if:
+      - condition: template
+        value_template: "{{ trigger.id in ['refresh', 'refresh_tick'] }}"
+    then:
+      - if:
+          - condition: template
+            value_template: >-
+              {{ refresh_dispatches and slot_entity != ''
+                 and (trigger.id == 'refresh'
+                      or (plugged_entity != '' and is_state(plugged_entity, 'on'))) }}
+        then:
+          - action: octopus_energy.refresh_intelligent_dispatches
+            target:
+              entity_id: "{{ slot_entity }}"
+            continue_on_error: true
+      # The battery logic runs on its own triggers. A slot that appears or
+      # ends after the refresh is picked up by the slot trigger.
+      - stop: Refresh only
+
+  # Pause the charger before the battery starts exporting.
+  - if:
+      - condition: template
+        value_template: "{{ car_off_needed }}"
+    then:
+      - repeat:
+          count: 2
+          sequence:
+            - if:
+                - condition: template
+                  value_template: "{{ not is_state(car_entity, 'off') }}"
+              then:
+                - action: switch.turn_off
+                  target:
+                    entity_id: "{{ car_entity }}"
+                  continue_on_error: true
+                - wait_template: "{{ is_state(car_entity, 'off') }}"
+                  timeout:
+                    seconds: "{{ car_retry_seconds }}"
+
+  - if:
+      - condition: template
+        value_template: "{{ send_reserve }}"
+    then:
+      - action: number.set_value
+        target:
+          entity_id: "{{ reserve_entity }}"
+        data:
+          value: "{{ desired_reserve }}"
+        continue_on_error: true
+
+  - if:
+      - condition: template
+        value_template: "{{ car_on_needed }}"
+    then:
+      - repeat:
+          count: 2
+          sequence:
+            - if:
+                - condition: template
+                  value_template: "{{ not is_state(car_entity, 'on') }}"
+              then:
+                - action: switch.turn_on
+                  target:
+                    entity_id: "{{ car_entity }}"
+                  continue_on_error: true
+                - wait_template: "{{ is_state(car_entity, 'on') }}"
+                  timeout:
+                    seconds: "{{ car_retry_seconds }}"
+
+  - if:
+      - condition: template
+        value_template: "{{ phase_changed }}"
+    then:
+      - action: input_select.select_option
+        target:
+          entity_id: "{{ phase_entity }}"
+        data:
+          option: "{{ next_phase }}"
+
+  - if:
+      - condition: template
+        value_template: "{{ trigger.id == 'window_end' and soc_ok and soc < target - 2 }}"
+    then: !input shortfall_action

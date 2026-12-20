@@ -2,7 +2,7 @@
 
 Blueprints and other reusable Home Assistant content from
 [AnalyticsEarth](https://github.com/AnalyticsEarth): remotes from IKEA (Matter)
-and Philips Hue, with more to come.
+and Philips Hue, plus home battery control, with more to come.
 
 Every blueprint is tested against a real Home Assistant instance in CI (see
 [`tests/`](tests)).
@@ -22,6 +22,12 @@ Every blueprint is tested against a real Home Assistant instance in CI (see
 | Device | Connection | What it does | Import |
 | --- | --- | --- | --- |
 | [Hue dimmer switch RWL020 / RWL021](docs/philips-hue/dimmer-switch-rwl021.md) | Hue Bridge | On (cycles scenes like the Hue app), up / down to dim, off | [![Import](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2FAnalyticsEarth%2Fha-blueprints%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fphilips-hue%2Fdimmer-switch-rwl021.yaml) |
+
+### Energy
+
+| Blueprint | Works with | What it does | Import |
+| --- | --- | --- | --- |
+| [Home battery off-peak charge and export cycle](docs/energy/home-battery-off-peak-cycle.md) | Battery with a backup-reserve number (e.g. Tesla Powerwall), optional smart-tariff slot sensor (e.g. Intelligent Octopus) and EV charger switch | Charges overnight, exports down to a rising floor, then charges again to finish full; pauses the charger while exporting | [![Import](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2FAnalyticsEarth%2Fha-blueprints%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fenergy%2Fhome-battery-off-peak-cycle.yaml) |
 
 All remote blueprints share the same design:
 

@@ -1,0 +1,130 @@
+# Home battery off-peak charge and export cycle
+
+[![Import](https://my.home-assistant.io/badges/blueprint_import.svg)](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2FAnalyticsEarth%2Fha-blueprints%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fenergy%2Fhome-battery-off-peak-cycle.yaml)
+
+Blueprint: [`blueprints/automation/energy/home-battery-off-peak-cycle.yaml`](../../blueprints/automation/energy/home-battery-off-peak-cycle.yaml)
+
+Uses a home battery for export arbitrage overnight on a tariff with a cheap
+off-peak window, and still has it full when the window ends. It was built for
+a Tesla Powerwall (Tesla Fleet integration), Intelligent Octopus Go (Octopus
+Energy integration) and a Hypervolt charger. It works with any battery that
+exposes a backup-reserve number, and any charger with an on/off switch.
+
+The battery is controlled only through its backup reserve:
+
+- A reserve above the current charge makes it charge from the grid (grid
+  charging must be allowed).
+- A low reserve lets it discharge and export down to that level.
+
+## What it does
+
+| Phase | When | Reserve | Charger |
+| --- | --- | --- | --- |
+| `idle` | Outside the window, no slot | Idle reserve (default 0) | Turned off once, when a slot or the window ends |
+| `slot_charge` | Outside the window, smart-charging slot active | 100 | On |
+| `evening_export` | Optional: from the evening time, if above the threshold | Idle reserve | **Off** (kept off, even in a slot) |
+| `charge` | Window start, until the battery is full | 100 | On |
+| `export` | Battery full, export worth doing | The rising floor | **Off** (kept off, even in a slot) |
+| `final_charge` | The floor has caught up with the battery | 100 | On |
+
+Inside the window, smart-charging slots are ignored. A slot that ends at
+01:30 no longer drops the reserve in the middle of the night.
+
+### The rising floor
+
+At any moment the floor is the lowest charge from which the battery can
+still reach the target by the end of the window:
+
+```text
+floor = target - charge_rate × (minutes_left - margin) / 60
+```
+
+While the battery exports, the reserve follows this floor (rounded down to
+the *Export reserve step*). If Home Assistant stops, the battery still stops
+discharging at the last floor it was given. Once the battery's charge falls
+to the floor, the phase changes to `final_charge` and the reserve goes to
+100.
+
+For example, with a 23:30–05:30 window, a 30 %/h charge rate and a 20 minute
+margin, a battery that is empty at 23:30 does this:
+
+- 23:30: charges at about 33 %/h and is full at about 02:30.
+- 02:30: exports, with the reserve starting at 20 % and rising.
+- About 03:40: the battery and the floor meet at about 55 %.
+- About 05:00: the battery is full again.
+
+That exports around 45 % of the battery. A fixed timetable (charge 23:30–01:30,
+export 01:30–03:30, charge 03:30–05:30) either exports less or ends the night
+short, because two hours of charging adds only about 66 %.
+
+### Checks and retries
+
+The automation re-evaluates every 5 minutes, when the window or the
+evening-export time arrives, when the slot sensor changes and when Home
+Assistant starts. Each time it:
+
+- re-sends the reserve if its reading differs from what it should be. Cloud
+  integrations sometimes revert to a stale value.
+- re-sends the reserve if, after *Re-send after* minutes in a phase, the
+  power sensor shows the battery is not charging (or not exporting) when it
+  should be.
+- keeps the charger off while the battery exports.
+- tries a charger command twice, waiting for the switch to change between
+  attempts.
+
+Every service call continues on error, so one failed cloud call does not stop
+the rest.
+
+## Setup
+
+1. **Create the phase helper:** *Settings → Devices & services → Helpers →
+   Create helper → Dropdown*, with exactly these options:
+   `idle`, `slot_charge`, `evening_export`, `charge`, `export`,
+   `final_charge`.
+2. **Measure the charge rate:** look at how fast the battery's charge rises
+   while it charges from the grid, in % per hour, and use a little less. For
+   example, a Powerwall charging at 5 kW gains about 33 %/h, so use 30.
+3. Create an automation from the blueprint:
+   - **Battery:** the state-of-charge sensor, the backup reserve number and
+     (recommended) the battery power sensor.
+   - **Off-peak window and slots:** the window times. For Intelligent
+     Octopus, the slot sensor is
+     `binary_sensor.octopus_energy_<account>_intelligent_dispatching`.
+   - **EV charger:** the charger's on/off switch.
+4. Disable any older automations that change the reserve or the charger
+   switch, so they don't fight this one.
+
+### Octopus dispatch refresh
+
+The Octopus Energy integration allows `refresh_intelligent_dispatches` 20
+times an hour. After the car is plugged in, Octopus takes a few minutes to
+publish its charging schedule. If you turn on *Refresh Intelligent Octopus
+dispatches*, the automation refreshes:
+
+- in a burst after the car is plugged in: at 0.5, 1.5, 2.5, 3.5, 5, 7.5 and
+  10 minutes, stopping early if the car is unplugged. A sensor that comes
+  back from `unavailable` does not count as a plug-in.
+- every 15 minutes while the car stays plugged in,
+- 30 s after the car is unplugged,
+- when the charger mode changes.
+
+That is at most about 13 refreshes in the first hour.
+
+This replaces separate "refresh every few minutes" automations, which hit the
+limit and then fail when the refresh matters.
+
+### Custom action
+
+*When the battery misses its target* runs at the end of the window if the
+battery is more than 2 % below the target, for example to send a
+notification. The variables `soc` and `target` are available.
+
+## Notes
+
+- Times are in Home Assistant's local time zone. A window that crosses
+  midnight is supported.
+- Free-electricity sessions are not handled. Add a separate automation if
+  you want the battery to charge during one.
+- Each export cycle adds a charge cycle to the battery. Raise *Smallest
+  export worth doing* if the export rate is only just above the off-peak
+  rate.
