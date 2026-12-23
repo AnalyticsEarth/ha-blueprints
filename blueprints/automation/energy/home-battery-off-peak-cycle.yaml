@@ -131,6 +131,52 @@ blueprint:
           default: true
           selector:
             boolean: {}
+        ev_power_sensor:
+          name: Charger power sensor (optional)
+          description: >-
+            The power the car is drawing (W or kW). With *Count planned slots
+            while the car charges*, a planned slot counts as active once the
+            car is drawing power, even if the slot sensor stays off.
+          default: []
+          selector:
+            entity:
+              filter:
+                - domain: sensor
+                  device_class: power
+        planned_slot_fallback:
+          name: Count planned slots while the car charges
+          description: >-
+            Treat a smart-charging slot in the slot sensor's
+            `planned_dispatches` attribute as active when it covers the
+            current time and the car is charging. This works around the
+            Octopus API failing to confirm slots (the dispatching sensor stays
+            off because Octopus cannot report the charger's status). Bump and
+            boost charges are not counted. Needs the charger power sensor.
+          default: true
+          selector:
+            boolean: {}
+        ev_charging_watts:
+          name: Car charging threshold
+          description: The car counts as charging above this power.
+          default: 1000
+          selector:
+            number:
+              min: 100
+              max: 7000
+              step: 100
+              unit_of_measurement: W
+        ev_stop_grace_minutes:
+          name: Charging pause grace
+          description: >-
+            Once a planned slot has counted, it keeps counting through a pause
+            in charging of up to this long, so a short dip does not stop the
+            battery charging or pause the charger.
+          default: 10
+          selector:
+            number:
+              min: 0
+              max: 60
+              unit_of_measurement: min
     plan:
       name: Charge plan
       icon: mdi:chart-timeline-variant
@@ -238,9 +284,12 @@ blueprint:
             Call octopus_energy.refresh_intelligent_dispatches on the slot
             sensor. After the car is plugged in it refreshes 7 times in the
             first 10 minutes, while Octopus sets the schedule (0.5, 1.5, 2.5,
-            3.5, 5, 7.5 and 10 minutes). After that it refreshes every 15
-            minutes while the car is plugged in. It also refreshes when the
-            car is unplugged and when the charge mode changes. This stays
+            3.5, 5, 7.5 and 10 minutes). After that, while the car is plugged
+            in, it refreshes every 5 minutes when a slot is active or starts
+            within 30 minutes, and every 15 minutes otherwise. Each half-hour
+            of a slot needs a successful refresh before Octopus Energy
+            confirms it, so slots get the faster rate. It also refreshes when
+            the car is unplugged and when the charge mode changes. This stays
             under the integration's limit of 20 refreshes an hour.
           default: false
           selector:
@@ -324,6 +373,10 @@ mode: queued
 max: 5
 max_exceeded: silent
 
+trigger_variables:
+  tv_ev_raw: !input ev_power_sensor
+  tv_ev_watts: !input ev_charging_watts
+
 triggers:
   - trigger: time_pattern
     minutes: "/5"
@@ -341,6 +394,20 @@ triggers:
     entity_id: !input slot_sensor
     to: ["on", "off"]
     id: slot
+  # A refresh that changes the planned slots, for the planned-slot check.
+  - trigger: state
+    entity_id: !input slot_sensor
+    attribute: planned_dispatches
+    id: slot
+  # The car has started drawing power.
+  - trigger: template
+    value_template: >-
+      {% set e = tv_ev_raw if tv_ev_raw is string else (tv_ev_raw | first | default('')) %}
+      {% if e == '' %}false{% else %}
+      {% set v = states(e) | float(0) %}
+      {{ (v * 1000 if state_attr(e, 'unit_of_measurement') == 'kW' else v) >= tv_ev_watts }}{% endif %}
+    for: {minutes: 1}
+    id: ev
   - trigger: homeassistant
     event: start
     id: ha_start
@@ -399,8 +466,10 @@ triggers:
     entity_id: !input charge_mode_select
     not_to: ["unknown", "unavailable"]
     id: refresh
+  # 30 s after each battery check, so the next check sees the new data.
   - trigger: time_pattern
-    minutes: "/15"
+    minutes: "/5"
+    seconds: 30
     id: refresh_tick
 
 variables:
@@ -429,11 +498,16 @@ variables:
   full_tolerance: !input full_tolerance
   verify_minutes: !input verify_minutes
   car_retry_seconds: !input car_retry_seconds
+  ev_raw: !input ev_power_sensor
+  planned_slot_fallback: !input planned_slot_fallback
+  ev_charging_watts: !input ev_charging_watts
+  ev_stop_grace_minutes: !input ev_stop_grace_minutes
 
   power_entity: "{{ power_raw if power_raw is string else (power_raw | first | default('')) }}"
   slot_entity: "{{ slot_raw if slot_raw is string else (slot_raw | first | default('')) }}"
   car_entity: "{{ car_raw if car_raw is string else (car_raw | first | default('')) }}"
   plugged_entity: "{{ plugged_raw if plugged_raw is string else (plugged_raw | first | default('')) }}"
+  ev_entity: "{{ ev_raw if ev_raw is string else (ev_raw | first | default('')) }}"
 
   # Minutes since local midnight, and the window in the same units.
   now_min: "{{ now().hour * 60 + now().minute + now().second / 60 }}"
@@ -450,8 +524,56 @@ variables:
 
   soc: "{{ states(soc_entity) | float(-1) }}"
   soc_ok: "{{ soc >= 0 }}"
-  slot_on: "{{ slot_entity != '' and is_state(slot_entity, 'on') }}"
   phase: "{{ states(phase_entity) }}"
+  sensor_on: "{{ slot_entity != '' and is_state(slot_entity, 'on') }}"
+
+  # Smart-charging slots (not bump or boost charges) in the slot sensor's
+  # planned_dispatches attribute, as the Octopus Energy integration reports them.
+  planned_slot_now: >-
+    {% set ns = namespace(hit=false) %}
+    {% if slot_entity != '' %}
+      {% for d in state_attr(slot_entity, 'planned_dispatches') or [] %}
+        {% set src = (d.source | string | lower) if d.source is not none else 'smart' %}
+        {% set s = as_datetime(d.start, none) %}{% set e = as_datetime(d.end, none) %}
+        {% if src in ['smart', 'smart-charge'] and s is not none and e is not none
+              and s <= now() and now() < e %}{% set ns.hit = true %}{% endif %}
+      {% endfor %}
+    {% endif %}
+    {{ ns.hit }}
+  planned_slot_soon: >-
+    {% set ns = namespace(hit=false) %}
+    {% if slot_entity != '' %}
+      {% for d in state_attr(slot_entity, 'planned_dispatches') or [] %}
+        {% set src = (d.source | string | lower) if d.source is not none else 'smart' %}
+        {% set s = as_datetime(d.start, none) %}{% set e = as_datetime(d.end, none) %}
+        {% if src in ['smart', 'smart-charge'] and s is not none and e is not none
+              and s <= now() + timedelta(minutes=30) and now() < e %}{% set ns.hit = true %}{% endif %}
+      {% endfor %}
+    {% endif %}
+    {{ ns.hit }}
+
+  # Car charging power in W (-1 when unknown).
+  ev_watts: >-
+    {% if ev_entity == '' %}-1{% else %}
+    {% set v = states(ev_entity) | float(-1) %}
+    {{ v * 1000 if v > 0 and state_attr(ev_entity, 'unit_of_measurement') == 'kW' else v }}{% endif %}
+  ev_charging: "{{ ev_watts >= ev_charging_watts }}"
+  ev_quiet_minutes: >-
+    {{ ((now() - states[ev_entity].last_changed).total_seconds() / 60)
+       if ev_entity != '' and states[ev_entity] else 9999 }}
+  # A planned slot counts once the car draws power, and keeps counting through
+  # a short pause in charging.
+  planned_slot_on: >-
+    {{ planned_slot_fallback and ev_entity != '' and planned_slot_now
+       and (ev_charging or (phase == 'slot_charge' and ev_quiet_minutes < ev_stop_grace_minutes)) }}
+  slot_on: "{{ sensor_on or planned_slot_on }}"
+
+  refresh_wanted: >-
+    {% if not refresh_dispatches or slot_entity == '' %}false
+    {% elif trigger.id == 'refresh' %}true
+    {% elif plugged_entity == '' or not is_state(plugged_entity, 'on') %}false
+    {% elif (now() - states[plugged_entity].last_changed).total_seconds() < 630 %}false
+    {% else %}{{ sensor_on or planned_slot_soon or now().minute % 15 == 0 }}{% endif %}
 
   # Lowest charge from which the target is still reachable by the end of
   # the window (minus the margin), at the given charge rate.
@@ -518,19 +640,19 @@ actions:
       - condition: template
         value_template: "{{ trigger.id in ['refresh', 'refresh_tick'] }}"
     then:
+      # The plug-in burst runs for the first 10 minutes; then every 5 minutes
+      # while a slot is active or due within 30 minutes, else every 15.
       - if:
           - condition: template
-            value_template: >-
-              {{ refresh_dispatches and slot_entity != ''
-                 and (trigger.id == 'refresh'
-                      or (plugged_entity != '' and is_state(plugged_entity, 'on'))) }}
+            value_template: "{{ refresh_wanted }}"
         then:
           - action: octopus_energy.refresh_intelligent_dispatches
             target:
               entity_id: "{{ slot_entity }}"
             continue_on_error: true
-      # The battery logic runs on its own triggers. A slot that appears or
-      # ends after the refresh is picked up by the slot trigger.
+      # The battery logic runs on its own triggers. A slot that appears,
+      # ends or is re-planned after the refresh is picked up by the slot
+      # triggers.
       - stop: Refresh only
 
   # Pause the charger before the battery starts exporting.

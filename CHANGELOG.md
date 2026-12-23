@@ -1,5 +1,24 @@
 # Changelog
 
+## 2026-12-23 (energy)
+
+### Added
+
+- **Home battery off-peak charge and export cycle**: optional *Charger power
+  sensor* and *Count planned slots while the car charges*. A smart-charging
+  slot in the Octopus `planned_dispatches` attribute counts as active once
+  the car is drawing power, so the battery still charges during slots when
+  the Octopus API fails to confirm them (KT-CT-4360 / KT-CT-4340). A short
+  pause in charging does not end the slot.
+
+### Changed
+
+- **Home battery off-peak charge and export cycle**: while the car is plugged
+  in, Octopus dispatches are refreshed every 5 minutes when a slot is active
+  or due within 30 minutes, instead of every 15. The other refreshes run 30 s
+  after each battery check, and a change to the planned slots triggers a
+  check straight away.
+
 ## 2026-12-20 (energy)
 
 ### Added

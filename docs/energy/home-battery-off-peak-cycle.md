@@ -90,7 +90,8 @@ the rest.
    - **Off-peak window and slots:** the window times. For Intelligent
      Octopus, the slot sensor is
      `binary_sensor.octopus_energy_<account>_intelligent_dispatching`.
-   - **EV charger:** the charger's on/off switch.
+   - **EV charger:** the charger's on/off switch, and (recommended with
+     Octopus) its power sensor.
 4. Disable any older automations that change the reserve or the charger
    switch, so they don't fight this one.
 
@@ -104,14 +105,44 @@ dispatches*, the automation refreshes:
 - in a burst after the car is plugged in: at 0.5, 1.5, 2.5, 3.5, 5, 7.5 and
   10 minutes, stopping early if the car is unplugged. A sensor that comes
   back from `unavailable` does not count as a plug-in.
-- every 15 minutes while the car stays plugged in,
+- while the car stays plugged in: every 5 minutes when a slot is active or
+  starts within 30 minutes, otherwise every 15 minutes. These run 30 s after
+  each battery check, so the next check uses the new data.
 - 30 s after the car is unplugged,
 - when the charger mode changes.
 
-That is at most about 13 refreshes in the first hour.
+The first hour after plug-in, with a slot planned, has 16 refreshes (7 in
+the burst, then 9 at 5-minute intervals).
 
 This replaces separate "refresh every few minutes" automations, which hit the
 limit and then fail when the refresh matters.
+
+Slots get the faster rate because of how the integration confirms them. It
+confirms a slot half an hour at a time, and only after a refresh that
+succeeds while Octopus reports the charger as `SMART_CONTROL_IN_PROGRESS`.
+
+### Planned slots while the car charges
+
+The Octopus API sometimes fails to report the charger's status, with the
+errors *Device status could not be fetched* (KT-CT-4360) and *Unable to fetch
+planned dispatches* (KT-CT-4340). See
+[BottlecapDave/HomeAssistant-OctopusEnergy#1949](https://github.com/BottlecapDave/HomeAssistant-OctopusEnergy/issues/1949).
+While that happens, the dispatching sensor stays off, even though Octopus has
+planned a slot and the car is charging in it.
+
+If you select the *Charger power sensor*, the automation also counts a slot
+when:
+
+- a smart-charging slot in the sensor's `planned_dispatches` attribute covers
+  the current time (bump and boost charges don't count), and
+- the car has been drawing more than the *Car charging threshold* (1000 W by
+  default) for a minute.
+
+Once counted, the slot keeps counting through a pause in charging of up to
+*Charging pause grace* (10 minutes). It stops when the planned slot ends.
+Inside the off-peak window this check makes no difference, so the car is
+still paused while the battery exports. Turn off *Count planned slots while
+the car charges* to rely on the dispatching sensor alone.
 
 ### Custom action
 

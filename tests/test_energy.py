@@ -12,12 +12,14 @@ from typing import Any
 import pytest
 from homeassistant.core import ServiceCall
 from homeassistant.setup import async_setup_component
+from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import async_fire_time_changed
 
 BP = "energy/home-battery-off-peak-cycle.yaml"
 PHASES = ["idle", "slot_charge", "evening_export", "charge", "export", "final_charge"]
 SOC, RESERVE, POWER = "sensor.pw_soc", "number.pw_reserve", "sensor.pw_power"
 SLOT, CAR, PLUGGED, MODE = "binary_sensor.slot", "switch.car", "binary_sensor.plugged", "select.mode"
+EV = "sensor.ev_power"
 HELPER = "input_select.battery_phase"
 
 
@@ -34,11 +36,13 @@ class Night:
         self.reserve_calls: list[float] = []
         self.car_calls: list[str] = []
         self.refreshes = 0
+        self.refresh_times: list[datetime] = []
         self.custom: list[dict[str, Any]] = []
 
     async def setup(self, at: datetime, phase: str = "idle", soc: float = 10,
                     reserve: float = 0, power: float = 0.0, slot: str = "off",
-                    car: str = "off", plugged: str = "on", **inputs: Any) -> None:
+                    car: str = "off", plugged: str = "on", ev: float = 0,
+                    planned: list[dict[str, Any]] | None = None, **inputs: Any) -> None:
         hass = self.hass
         await hass.config.async_set_time_zone("UTC")
         self.freezer.move_to(at)
@@ -48,7 +52,8 @@ class Night:
         hass.states.async_set(SOC, str(soc), {"device_class": "battery", "unit_of_measurement": "%"})
         hass.states.async_set(RESERVE, str(reserve))
         hass.states.async_set(POWER, str(power), {"device_class": "power", "unit_of_measurement": "kW"})
-        hass.states.async_set(SLOT, slot)
+        hass.states.async_set(SLOT, slot, {"planned_dispatches": planned or []})
+        hass.states.async_set(EV, str(ev), {"device_class": "power", "unit_of_measurement": "W"})
         hass.states.async_set(CAR, car)
         hass.states.async_set(PLUGGED, plugged)
         hass.states.async_set(MODE, "Boost")
@@ -64,6 +69,7 @@ class Night:
 
         async def refresh(call: ServiceCall) -> None:
             self.refreshes += 1
+            self.refresh_times.append(dt_util.now())
 
         async def custom(call: ServiceCall) -> None:
             self.custom.append(dict(call.data))
@@ -77,7 +83,7 @@ class Night:
         base = {
             "soc_sensor": SOC, "reserve_number": RESERVE, "battery_power_sensor": POWER,
             "slot_sensor": SLOT, "car_switch": CAR, "phase_helper": HELPER,
-            "car_retry_seconds": 0,
+            "car_retry_seconds": 0, "ev_power_sensor": EV,
         }
         base.update(inputs)
         await self.ha.setup(BP, base)
@@ -87,12 +93,30 @@ class Night:
         self.reserve_calls.clear()
         self.car_calls.clear()
         self.refreshes = 0
+        self.refresh_times.clear()
 
     async def at(self, when: datetime) -> None:
         """Move the clock to `when` and fire any time triggers due."""
         self.freezer.move_to(when)
         async_fire_time_changed(self.hass, when)
         await self.hass.async_block_till_done()
+
+    async def plan(self, *slots: tuple[datetime, datetime, str | None]) -> None:
+        """Set the slot sensor's planned_dispatches, keeping its state."""
+        state = self.hass.states.get(SLOT)
+        planned = [{"start": a, "end": b, "charge_in_kwh": -5.0, "source": src} for a, b, src in slots]
+        self.hass.states.async_set(SLOT, state.state, {**state.attributes, "planned_dispatches": planned})
+        await self.hass.async_block_till_done()
+
+    async def walk(self, start: datetime, end: datetime, step: float = 30) -> None:
+        """Step the clock from start to end so every recurring trigger fires on time."""
+        t = start
+        while t <= end:
+            await self.at(t)
+            t += timedelta(seconds=step)
+
+    def refreshed_at(self) -> list[str]:
+        return [t.strftime("%H:%M:%S") for t in self.refresh_times]
 
     async def set(self, entity_id: str, state: Any) -> None:
         old = self.hass.states.get(entity_id)
@@ -320,25 +344,19 @@ async def test_no_shortfall_when_full(night):
 
 
 async def test_dispatch_refresh_burst_after_plug_in(night):
-    await night.setup(_at(18, 0, 30), plugged="off", refresh_dispatches=True,
+    await night.setup(_at(18, 0, 25), plugged="off", refresh_dispatches=True,
                       car_plugged_sensor=PLUGGED, charge_mode_select=MODE)
-    await night.set(PLUGGED, "on")  # plugged in at 18:00:30
-    await night.at(_at(18, 1, 5))
-    assert night.refreshes == 1  # 30 s
-    await night.at(_at(18, 4, 5))
-    assert night.refreshes == 4  # 1.5, 2.5, 3.5 min
-    await night.at(_at(18, 10, 35))
-    assert night.refreshes == 7  # 5, 7.5, 10 min
-    await night.at(_at(18, 14, 59))
-    assert night.refreshes == 7  # the burst is over
-    await night.at(_at(18, 15))
-    assert night.refreshes == 8  # back to every 15 minutes
-    await night.at(_at(18, 29, 59))
-    assert night.refreshes == 8
-    await night.at(_at(18, 30))
-    assert night.refreshes == 9
+    await night.set(PLUGGED, "on")  # plugged in at 18:00:25
+    await night.walk(_at(18, 0, 25), _at(18, 45, 25), step=5)
+    assert night.refreshed_at() == [
+        # burst: 0.5, 1.5, 2.5, 3.5, 5, 7.5 and 10 minutes after plug-in
+        "18:00:55", "18:01:55", "18:02:55", "18:03:55", "18:05:25", "18:07:55", "18:10:25",
+        # no slot planned: every 15 minutes, 30 s after the battery check
+        "18:15:30", "18:30:30",
+    ]
+    night.reset()
     await night.set(MODE, "Eco")
-    assert night.refreshes == 10
+    assert night.refreshes == 1
 
 
 async def test_burst_stops_when_unplugged(night):
@@ -407,3 +425,127 @@ async def test_full_night_simulation(night):
     await night.at(_at(5, 30))
     assert soc >= 99
     assert exported > 40
+
+
+# --- Planned-slot check: the Octopus API may fail to confirm a slot, leaving
+# the dispatching sensor off while the car charges in a planned slot.
+
+def _iso(t: datetime) -> str:
+    return t.isoformat()
+
+
+async def test_planned_slot_counts_while_car_charges(night):
+    await night.setup(_at(22, 44, 30), soc=2, car="on", ev=7000,
+                      planned=[{"start": _iso(_at(22, 41)), "end": _iso(_at(1, 30)), "source": "SMART"}])
+    await night.at(_at(22, 45))
+    assert night.phase == "slot_charge"
+    assert night.reserve == 100
+    assert night.car == "on"
+    assert night.car_calls == []
+
+
+async def test_planned_slot_with_datetime_attributes(night):
+    """The integration stores datetimes in the attribute, not strings."""
+    await night.setup(_at(22, 44, 30), soc=2, car="on", ev=7000)
+    await night.plan((_at(22, 41), _at(1, 30), "SMART"))
+    await night.at(_at(22, 45))
+    assert night.phase == "slot_charge"
+
+
+async def test_planned_slot_starts_when_car_starts_drawing(night):
+    await night.setup(_at(15, 0), soc=50, car="on", ev=0,
+                      planned=[{"start": _iso(_at(15, 0)), "end": _iso(_at(16, 0)), "source": "smart"}])
+    await night.at(_at(15, 1))
+    assert night.phase == "idle"  # planned, but the car isn't charging
+    await night.set(EV, 7000)
+    await night.at(_at(15, 2, 1))  # charging for a minute
+    assert night.phase == "slot_charge"
+    assert night.reserve == 100
+
+
+async def test_planned_bump_charge_does_not_count(night):
+    await night.setup(_at(15, 4, 30), soc=50, car="on", ev=7000,
+                      planned=[{"start": _iso(_at(15, 0)), "end": _iso(_at(16, 0)), "source": "BOOST"}])
+    await night.at(_at(15, 5))
+    assert night.phase == "idle"
+
+
+async def test_planned_slot_without_car_power_does_not_count(night):
+    await night.setup(_at(15, 4, 30), soc=50, car="on", ev=200,
+                      planned=[{"start": _iso(_at(15, 0)), "end": _iso(_at(16, 0)), "source": "SMART"}])
+    await night.at(_at(15, 5))
+    assert night.phase == "idle"
+
+
+async def test_planned_slot_check_can_be_turned_off(night):
+    await night.setup(_at(15, 4, 30), soc=50, car="on", ev=7000, planned_slot_fallback=False,
+                      planned=[{"start": _iso(_at(15, 0)), "end": _iso(_at(16, 0)), "source": "SMART"}])
+    await night.at(_at(15, 5))
+    assert night.phase == "idle"
+
+
+async def test_charging_pause_grace_then_idle(night):
+    await night.setup(_at(15, 4, 30), soc=50, car="on", ev=7000,
+                      planned=[{"start": _iso(_at(15, 0)), "end": _iso(_at(17, 0)), "source": "SMART"}])
+    await night.at(_at(15, 5))
+    assert night.phase == "slot_charge"
+    await night.set(EV, 0)  # the car pauses at 15:05
+    await night.at(_at(15, 10))
+    assert night.phase == "slot_charge"  # within the 10-minute grace
+    assert night.car == "on"
+    await night.at(_at(15, 15, 30))
+    await night.at(_at(15, 20))
+    assert night.phase == "idle"
+    assert night.reserve == 0
+    assert night.car == "off"
+
+
+async def test_planned_slot_ending_returns_to_idle(night):
+    await night.setup(_at(15, 24, 30), soc=50, car="on", ev=7000,
+                      planned=[{"start": _iso(_at(15, 0)), "end": _iso(_at(15, 30)), "source": "SMART"}])
+    await night.at(_at(15, 25))
+    assert night.phase == "slot_charge"
+    await night.at(_at(15, 30))
+    assert night.phase == "idle"
+
+
+async def test_replanned_slot_is_picked_up_without_waiting(night):
+    await night.setup(_at(15, 1), soc=50, car="on", ev=7000)
+    await night.plan((_at(15, 0), _at(16, 0), "SMART"))  # a refresh brings the plan
+    assert night.phase == "slot_charge"
+
+
+async def test_planned_slot_ignored_inside_window(night):
+    await night.setup(_at(2, 44, 30), phase="export", soc=80, reserve=25, power=5.0, ev=7000,
+                      planned=[{"start": _iso(_at(2, 0)), "end": _iso(_at(4, 0)), "source": "SMART"}])
+    await night.at(_at(2, 45))
+    assert night.phase == "export"
+    assert night.car == "off"
+
+
+async def test_refresh_every_5_minutes_around_a_planned_slot(night):
+    await night.setup(_at(17, 0), plugged="off", refresh_dispatches=True,
+                      car_plugged_sensor=PLUGGED,
+                      planned=[{"start": _iso(_at(18, 50)), "end": _iso(_at(19, 30)), "source": "SMART"}])
+    await night.set(PLUGGED, "on")  # plugged in at 17:00; the burst is long over by 18:00
+    await night.walk(_at(17, 0), _at(17, 59, 59))
+    night.reset()
+    await night.walk(_at(18, 0), _at(19, 50))
+    assert night.refreshed_at() == [
+        "18:00:30", "18:15:30",                 # slot > 30 min away: every 15 minutes
+        "18:20:30", "18:25:30", "18:30:30", "18:35:30", "18:40:30", "18:45:30",  # due soon
+        "18:50:30", "18:55:30", "19:00:30", "19:05:30", "19:10:30", "19:15:30",  # active
+        "19:20:30", "19:25:30",
+        "19:30:30", "19:45:30",                 # slot over: back to every 15 minutes
+    ]
+
+
+async def test_burst_and_fast_refresh_stay_under_the_limit(night):
+    await night.setup(_at(18, 0, 30), plugged="off", refresh_dispatches=True,
+                      car_plugged_sensor=PLUGGED,
+                      planned=[{"start": _iso(_at(18, 5)), "end": _iso(_at(20, 0)), "source": "SMART"}])
+    await night.set(PLUGGED, "on")
+    await night.walk(_at(18, 0, 30), _at(19, 0, 29), step=5)
+    # 7 in the burst, then every 5 minutes from 18:15:30 to 18:55:30: 16 in
+    # the first hour, leaving room under the integration's 20 an hour
+    assert night.refreshes == 16
