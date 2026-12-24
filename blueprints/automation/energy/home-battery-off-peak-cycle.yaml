@@ -393,12 +393,15 @@ blueprint:
               mode: box
         price_lead_minutes:
           name: Set prices this long before
-          description: The battery needs time to act on new prices.
-          default: 45
+          description: >-
+            The battery needs time to act on new prices. Avoid sending the
+            prices for a morning session before the night's export is over, or
+            the battery may hold its charge for the higher price.
+          default: 180
           selector:
             number:
               min: 10
-              max: 180
+              max: 720
               unit_of_measurement: min
     state:
       name: Phase helper

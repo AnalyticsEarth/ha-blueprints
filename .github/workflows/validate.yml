@@ -19,7 +19,15 @@ jobs:
           python-version: "3.14"
       - name: Install
         run: uv sync --group test
+      # The test package pins Home Assistant but not the Bluetooth libraries it
+      # patches, so newer ones can break every test. Use the versions that this
+      # Home Assistant release asks for.
+      - name: Match Home Assistant's own library versions
+        run: >-
+          uv pip install habluetooth bluetooth-auto-recovery
+          --constraint "$(uv run --no-sync python -c
+          'import homeassistant, pathlib; print(pathlib.Path(homeassistant.__file__).parent / "package_constraints.txt")')"
       - name: Lint YAML
-        run: uv run yamllint .
+        run: uv run --no-sync yamllint .
       - name: Test blueprints in Home Assistant
-        run: uv run pytest -v
+        run: uv run --no-sync pytest -v

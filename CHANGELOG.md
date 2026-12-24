@@ -11,7 +11,8 @@
 - **Home battery off-peak charge and export cycle**: optional export before a
   free-electricity session, and a small capped export during saving sessions
   with the charger paused and smart-charging slots ignored. Both can set
-  temporary prices through the Powerwall Price Guide integration. They need
+  temporary prices, 3 hours ahead by default, through the Powerwall Price
+  Guide integration. They need
   two new phase helper options, `free_export` and `saving_export`.
 
 ## 2026-12-23 (energy)

@@ -627,7 +627,8 @@ async def test_car_slot_ending_does_not_end_a_free_session(night):
 
 SAVING, GRID, RULE = "calendar.saving", "sensor.grid_power", "select.allow_export"
 SESSIONS = {"free_session": FREE, "free_export": True, "saving_session": SAVING,
-            "grid_power_sensor": GRID, "export_rule_select": RULE, "session_prices": True}
+            "grid_power_sensor": GRID, "export_rule_select": RULE, "session_prices": True,
+            "price_lead_minutes": 45}
 
 
 @pytest.fixture
@@ -778,3 +779,32 @@ async def test_failing_price_guide_does_not_stop_the_battery(night, prices):
     await night.setup(_day(9, 59), soc=50, **SESSIONS)
     await night.at(_day(10, 0))
     assert (night.phase, night.reserve) == ("slot_charge", 100)
+
+
+async def test_prices_are_sent_three_hours_ahead_by_default(night, prices):
+    _saving(night.hass)
+    inputs = {k: v for k, v in SESSIONS.items() if k != "price_lead_minutes"}
+    await night.setup(_day(13, 50), soc=50, **inputs)
+    await night.at(_day(13, 55))
+    assert prices[-1] == []
+    await night.at(_day(14, 0))
+    assert len(prices[-1]) == 1
+
+
+async def test_morning_prices_sent_during_the_final_charge_do_not_disturb_it(night, prices):
+    _free(night.hass, "off")
+    inputs = {k: v for k, v in SESSIONS.items() if k != "price_lead_minutes"}
+    await night.setup(_day(4, 55), phase="final_charge", soc=92, reserve=100, power=-5,
+                      car="on", **{**inputs, "export_rate": 55})
+    await night.at(_day(4, 55))
+    assert prices[-1] == []
+    await night.at(_day(5, 0))
+    assert [p["start"][11:16] for p in prices[-1]] == ["08:00", "10:00"]
+    assert (night.phase, night.reserve_calls, night.car_calls) == ("final_charge", [], [])
+    # the charge at 05:00 and at 08:00 give the same start, so one write is enough
+    for hh, mm, soc in ((5, 30, 100), (6, 30, 97), (7, 55, 90)):
+        await night.set(SOC, soc)
+        await night.at(_day(hh, mm))
+        assert [p["start"][11:16] for p in prices[-1]] == ["08:00", "10:00"]
+    await night.at(_day(8, 0))
+    assert night.phase == "free_export"

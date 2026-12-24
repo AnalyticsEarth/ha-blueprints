@@ -164,6 +164,15 @@ that is already running is not interrupted.
 A separate automation that raises the reserve during a session won't work
 alongside this one, because the next check puts the reserve back.
 
+### Prices for the night export
+
+A Powerwall in time-based control also needs a high sell price for the night
+`export` phase. Its price guide should cover every hour in which the
+automation may export, for example 00:00–05:00 with a 23:30–05:30 window. If
+the high price ends earlier, the battery stops exporting then, even though
+there is time left. The reserve is 100 while the battery charges, so a longer
+high-price period does not cause an early export.
+
 ### Exporting around sessions
 
 These are off by default. They need the matching options in the phase helper.
@@ -188,8 +197,10 @@ price guide makes that worthwhile, so in the daytime these features need *Set
 session prices*. It uses the
 [Powerwall Price Guide](https://github.com/AnalyticsEarth/ha-powerwall-price-guide)
 integration to show the battery a high price while it should export and zero
-during a free session. Prices are set 45 minutes ahead and the integration
-restores the originals afterwards. If setting prices fails, the rest of the
+during a free session. Prices are set 3 hours ahead (*Set prices this
+long before*) and the integration restores the originals afterwards. Don't set
+them so early that a morning session's prices arrive before the night's export
+is over, or the battery may hold its charge for the higher price. If setting prices fails, the rest of the
 automation carries on.
 
 ### Custom action
