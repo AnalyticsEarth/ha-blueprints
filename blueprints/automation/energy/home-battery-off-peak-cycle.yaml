@@ -16,8 +16,8 @@ blueprint:
 
     **Outside the window:** the battery charges only while a smart-tariff
     slot is active (for example an Intelligent Octopus car-charging dispatch,
-    which makes the whole house off-peak). Otherwise the reserve goes to the
-    idle level.
+    which makes the whole house off-peak) or a free-electricity session is on.
+    Otherwise the reserve goes to the idle level.
 
 
     **Optional evening export:** at a set time before the window, if the
@@ -108,6 +108,19 @@ blueprint:
             entity:
               filter:
                 - domain: binary_sensor
+        free_session:
+          name: Free-electricity session (optional)
+          description: >-
+            Calendar or binary sensor that is on during a free-electricity
+            session, such as Octopus Energy's *Octoplus Free Electricity*
+            calendar. Outside the window, a session is treated like a
+            smart-charging slot: the battery charges and the charger is turned
+            on, then both go back to idle when it ends.
+          default: []
+          selector:
+            entity:
+              filter:
+                - domain: [calendar, binary_sensor]
     car:
       name: EV charger
       icon: mdi:ev-station
@@ -394,6 +407,10 @@ triggers:
     entity_id: !input slot_sensor
     to: ["on", "off"]
     id: slot
+  - trigger: state
+    entity_id: !input free_session
+    to: ["on", "off"]
+    id: slot
   # A refresh that changes the planned slots, for the planned-slot check.
   - trigger: state
     entity_id: !input slot_sensor
@@ -481,6 +498,7 @@ variables:
   window_start_txt: !input window_start
   window_end_txt: !input window_end
   slot_raw: !input slot_sensor
+  free_raw: !input free_session
   car_raw: !input car_switch
   pause_car_when_idle: !input pause_car_when_idle
   target: !input target_soc
@@ -505,6 +523,7 @@ variables:
 
   power_entity: "{{ power_raw if power_raw is string else (power_raw | first | default('')) }}"
   slot_entity: "{{ slot_raw if slot_raw is string else (slot_raw | first | default('')) }}"
+  free_entity: "{{ free_raw if free_raw is string else (free_raw | first | default('')) }}"
   car_entity: "{{ car_raw if car_raw is string else (car_raw | first | default('')) }}"
   plugged_entity: "{{ plugged_raw if plugged_raw is string else (plugged_raw | first | default('')) }}"
   ev_entity: "{{ ev_raw if ev_raw is string else (ev_raw | first | default('')) }}"
@@ -566,7 +585,15 @@ variables:
   planned_slot_on: >-
     {{ planned_slot_fallback and ev_entity != '' and planned_slot_now
        and (ev_charging or (phase == 'slot_charge' and ev_quiet_minutes < ev_stop_grace_minutes)) }}
-  slot_on: "{{ sensor_on or planned_slot_on }}"
+  # A calendar's own start and end times (local) decide when it has them, so
+  # the 5-minute check works even if the calendar's state updates late.
+  free_session_on: >-
+    {% if free_entity == '' %}{{ false }}{% else %}
+    {% set s = as_datetime(state_attr(free_entity, 'start_time'), none) %}
+    {% set e = as_datetime(state_attr(free_entity, 'end_time'), none) %}
+    {% if s is not none and e is not none %}{{ s | as_local <= now() and now() < e | as_local }}
+    {% else %}{{ is_state(free_entity, 'on') }}{% endif %}{% endif %}
+  slot_on: "{{ sensor_on or planned_slot_on or free_session_on }}"
 
   refresh_wanted: >-
     {% if not refresh_dispatches or slot_entity == '' %}false

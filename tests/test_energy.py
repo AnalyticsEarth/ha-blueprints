@@ -549,3 +549,76 @@ async def test_burst_and_fast_refresh_stay_under_the_limit(night):
     # 7 in the burst, then every 5 minutes from 18:15:30 to 18:55:30: 16 in
     # the first hour, leaving room under the integration's 20 an hour
     assert night.refreshes == 16
+
+
+FREE = "calendar.free_electricity"
+
+
+def _free(hass, state: str, start: str = "2026-12-20 10:00:00",
+          end: str = "2026-12-20 14:00:00") -> None:
+    """A calendar entity as Home Assistant reports it (local times, no offset)."""
+    hass.states.async_set(FREE, state, {"start_time": start, "end_time": end})
+
+
+def _day(hh: int, mm: int, ss: int = 0) -> datetime:
+    return datetime(2026, 12, 20, hh, mm, ss, tzinfo=timezone.utc)
+
+
+async def test_free_session_charges_then_idles(night):
+    _free(night.hass, "off")
+    await night.setup(_day(9, 54, 30), soc=75, free_session=FREE)
+    await night.at(_day(9, 55))
+    assert night.phase == "idle"
+    assert night.reserve_calls == []
+    night.freezer.move_to(_day(10, 0))
+    _free(night.hass, "on")
+    await night.hass.async_block_till_done()
+    assert (night.phase, night.reserve, night.car) == ("slot_charge", 100, "on")
+    night.reset()
+    await night.set(POWER, -5.0)
+    await night.walk(_day(10, 5), _day(13, 55), step=300)
+    assert night.reserve_calls == []  # held at 100, not reset by the checks
+    assert night.car_calls == []
+    night.freezer.move_to(_day(14, 0))
+    _free(night.hass, "off")
+    await night.hass.async_block_till_done()
+    assert (night.phase, night.reserve, night.car) == ("idle", 0, "off")
+
+
+async def test_free_session_starts_and_ends_from_calendar_times(night):
+    """The calendar's state never changes: the 5-minute check uses its times."""
+    _free(night.hass, "off")
+    await night.setup(_day(9, 59, 30), soc=75, free_session=FREE)
+    await night.at(_day(10, 0))
+    assert (night.phase, night.reserve) == ("slot_charge", 100)
+    await night.at(_day(14, 0))
+    assert (night.phase, night.reserve) == ("idle", 0)
+
+
+async def test_free_session_calendar_times_are_local(night):
+    _free(night.hass, "off")
+    await night.setup(_day(8, 54, 30), soc=75, free_session=FREE)
+    await night.hass.config.async_set_time_zone("Europe/Paris")  # 10:00 is 09:00 UTC
+    await night.at(_day(8, 55))
+    assert night.phase == "idle"
+    await night.at(_day(9, 0))
+    assert night.phase == "slot_charge"
+
+
+async def test_free_session_binary_sensor(night):
+    night.hass.states.async_set("binary_sensor.free", "off")
+    await night.setup(_day(12, 0), soc=50, free_session="binary_sensor.free")
+    await night.set("binary_sensor.free", "on")
+    assert (night.phase, night.reserve) == ("slot_charge", 100)
+    await night.set("binary_sensor.free", "off")
+    assert (night.phase, night.reserve) == ("idle", 0)
+
+
+async def test_car_slot_ending_does_not_end_a_free_session(night):
+    _free(night.hass, "on")
+    await night.setup(_day(11, 0), phase="slot_charge", soc=60, reserve=100, power=-5.0,
+                      slot="on", car="on", free_session=FREE)
+    await night.set(SLOT, "off")
+    assert night.phase == "slot_charge"
+    assert night.reserve_calls == []
+    assert night.car_calls == []

@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-12-24 (energy)
+
+### Added
+
+- **Home battery off-peak charge and export cycle**: optional
+  *Free-electricity session* calendar or binary sensor. During a session
+  outside the off-peak window, the battery charges and the charger is turned
+  on, as in a smart-charging slot.
+
 ## 2026-12-23 (energy)
 
 ### Added

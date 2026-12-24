@@ -20,8 +20,8 @@ The battery is controlled only through its backup reserve:
 
 | Phase | When | Reserve | Charger |
 | --- | --- | --- | --- |
-| `idle` | Outside the window, no slot | Idle reserve (default 0) | Turned off once, when a slot or the window ends |
-| `slot_charge` | Outside the window, smart-charging slot active | 100 | On |
+| `idle` | Outside the window, no slot or free session | Idle reserve (default 0) | Turned off once, when a slot or the window ends |
+| `slot_charge` | Outside the window, smart-charging slot or free-electricity session active | 100 | On |
 | `evening_export` | Optional: from the evening time, if above the threshold | Idle reserve | **Off** (kept off, even in a slot) |
 | `charge` | Window start, until the battery is full | 100 | On |
 | `export` | Battery full, export worth doing | The rising floor | **Off** (kept off, even in a slot) |
@@ -60,8 +60,8 @@ short, because two hours of charging adds only about 66 %.
 ### Checks and retries
 
 The automation re-evaluates every 5 minutes, when the window or the
-evening-export time arrives, when the slot sensor changes and when Home
-Assistant starts. Each time it:
+evening-export time arrives, when the slot sensor or free-electricity
+session changes and when Home Assistant starts. Each time it:
 
 - re-sends the reserve if its reading differs from what it should be. Cloud
   integrations sometimes revert to a stale value.
@@ -89,7 +89,9 @@ the rest.
      (recommended) the battery power sensor.
    - **Off-peak window and slots:** the window times. For Intelligent
      Octopus, the slot sensor is
-     `binary_sensor.octopus_energy_<account>_intelligent_dispatching`.
+     `binary_sensor.octopus_energy_<account>_intelligent_dispatching`. To
+     charge during Octopus free-electricity sessions, also select
+     `calendar.octopus_energy_<account>_octoplus_free_electricity_session`.
    - **EV charger:** the charger's on/off switch, and (recommended with
      Octopus) its power sensor.
 4. Disable any older automations that change the reserve or the charger
@@ -144,6 +146,21 @@ Inside the off-peak window this check makes no difference, so the car is
 still paused while the battery exports. Turn off *Count planned slots while
 the car charges* to rely on the dispatching sensor alone.
 
+### Free-electricity sessions
+
+If you select a *Free-electricity session* calendar or binary sensor, a
+session outside the off-peak window works like a smart-charging slot: the
+reserve goes to 100 and the charger is turned on, then both go back to idle
+when the session ends. For a calendar, the automation uses the event's start
+and end times, so a session still starts at the next 5-minute check if the
+calendar's state updates late.
+
+Sessions inside the off-peak window make no difference, and an evening export
+that is already running is not interrupted.
+
+A separate automation that raises the reserve during a session won't work
+alongside this one, because the next check puts the reserve back.
+
 ### Custom action
 
 *When the battery misses its target* runs at the end of the window if the
@@ -154,8 +171,6 @@ notification. The variables `soc` and `target` are available.
 
 - Times are in Home Assistant's local time zone. A window that crosses
   midnight is supported.
-- Free-electricity sessions are not handled. Add a separate automation if
-  you want the battery to charge during one.
 - Each export cycle adds a charge cycle to the battery. Raise *Smallest
   export worth doing* if the export rate is only just above the off-peak
   rate.
