@@ -167,11 +167,12 @@ alongside this one, because the next check puts the reserve back.
 ### Prices for the night export
 
 A Powerwall in time-based control also needs a high sell price for the night
-`export` phase. Its price guide should cover every hour in which the
-automation may export, for example 00:00–05:00 with a 23:30–05:30 window. If
-the high price ends earlier, the battery stops exporting then, even though
-there is time left. The reserve is 100 while the battery charges, so a longer
-high-price period does not cause an early export.
+`export` phase. Its price guide should cover the time between the battery
+being full and the final charge starting, for example 01:30–03:30 with a
+23:30–05:30 window. Don't make that period much longer than the export needs.
+In one test, a high price for most of the night made the Powerwall hold its
+charge during an evening high-price period, probably because selling then no
+longer looked better than selling later.
 
 ### Exporting around sessions
 
