@@ -23,6 +23,8 @@ The battery is controlled only through its backup reserve:
 | `idle` | Outside the window, no slot or free session | Idle reserve (default 0) | Turned off once, when a slot or the window ends |
 | `slot_charge` | Outside the window, smart-charging slot or free-electricity session active | 100 | On |
 | `evening_export` | Optional: from the evening time, if above the threshold | Idle reserve | **Off** (kept off, even in a slot) |
+| `free_export` | Optional: just before a free-electricity session | *Keep before a free session* (default 5) | **Off** (kept off, even in a slot) |
+| `saving_export` | Optional: during a saving session | Idle reserve | **Off** (kept off, even in a slot) |
 | `charge` | Window start, until the battery is full | 100 | On |
 | `export` | Battery full, export worth doing | The rising floor | **Off** (kept off, even in a slot) |
 | `final_charge` | The floor has caught up with the battery | 100 | On |
@@ -80,7 +82,8 @@ the rest.
 1. **Create the phase helper:** *Settings → Devices & services → Helpers →
    Create helper → Dropdown*, with exactly these options:
    `idle`, `slot_charge`, `evening_export`, `charge`, `export`,
-   `final_charge`.
+   `final_charge`. Add `free_export` and `saving_export` if you use those
+   features.
 2. **Measure the charge rate:** look at how fast the battery's charge rises
    while it charges from the grid, in % per hour, and use a little less. For
    example, a Powerwall charging at 5 kW gains about 33 %/h, so use 30.
@@ -160,6 +163,34 @@ that is already running is not interrupted.
 
 A separate automation that raises the reserve during a session won't work
 alongside this one, because the next check puts the reserve back.
+
+### Exporting around sessions
+
+These are off by default. They need the matching options in the phase helper.
+
+**Before a free-electricity session** (*Export before a free-electricity
+session*): the battery empties to *Keep before a free session*, so it has room
+to charge for free. The start time comes from the battery's charge and the
+*Export rate*, rounded up to half an hour. For example, 80 % at 45 %/h starts
+2 hours before the session. It is skipped if there is less than *Smallest
+export worth doing* to export.
+
+**During a saving session** (*Saving session calendar*): the charger is
+paused and smart-charging slots do not charge the battery, so the house does
+not import. The battery exports for *Saving session export time* (5 minutes by
+default), then the *Allow export* select blocks export and the battery only
+covers the house. Export is allowed again when the session ends. The
+automation also allows export at all other times, so don't use this select to
+block export by hand.
+
+**Session prices:** a Powerwall in time-based control exports only when its
+price guide makes that worthwhile, so in the daytime these features need *Set
+session prices*. It uses the
+[Powerwall Price Guide](https://github.com/AnalyticsEarth/ha-powerwall-price-guide)
+integration to show the battery a high price while it should export and zero
+during a free session. Prices are set 45 minutes ahead and the integration
+restores the originals afterwards. If setting prices fails, the rest of the
+automation carries on.
 
 ### Custom action
 

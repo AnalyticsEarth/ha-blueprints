@@ -16,7 +16,8 @@ from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import async_fire_time_changed
 
 BP = "energy/home-battery-off-peak-cycle.yaml"
-PHASES = ["idle", "slot_charge", "evening_export", "charge", "export", "final_charge"]
+PHASES = ["idle", "slot_charge", "evening_export", "charge", "export", "final_charge",
+          "free_export", "saving_export"]
 SOC, RESERVE, POWER = "sensor.pw_soc", "number.pw_reserve", "sensor.pw_power"
 SLOT, CAR, PLUGGED, MODE = "binary_sensor.slot", "switch.car", "binary_sensor.plugged", "select.mode"
 EV = "sensor.ev_power"
@@ -622,3 +623,158 @@ async def test_car_slot_ending_does_not_end_a_free_session(night):
     assert night.phase == "slot_charge"
     assert night.reserve_calls == []
     assert night.car_calls == []
+
+
+SAVING, GRID, RULE = "calendar.saving", "sensor.grid_power", "select.allow_export"
+SESSIONS = {"free_session": FREE, "free_export": True, "saving_session": SAVING,
+            "grid_power_sensor": GRID, "export_rule_select": RULE, "session_prices": True}
+
+
+@pytest.fixture
+async def prices(night):
+    """Session features set up, with the price guide and select calls recorded."""
+    hass, calls = night.hass, []
+
+    async def set_sessions(call: ServiceCall) -> None:
+        calls.append(call.data["sessions"])
+
+    async def select_option(call: ServiceCall) -> None:
+        hass.states.async_set(RULE, call.data["option"])
+
+    hass.services.async_register("powerwall_price_guide", "set_sessions", set_sessions)
+    hass.services.async_register("select", "select_option", select_option)
+    hass.states.async_set(RULE, "battery_ok")
+    hass.states.async_set(GRID, "0", {"device_class": "power", "unit_of_measurement": "kW"})
+    hass.states.async_set(FREE, "off")
+    hass.states.async_set(SAVING, "off")
+    return calls
+
+
+def _saving(hass, state: str = "off") -> None:
+    hass.states.async_set(SAVING, state, {"start_time": "2026-12-20 17:00:00",
+                                          "end_time": "2026-12-20 18:00:00"})
+
+
+async def test_free_session_prices_then_export_then_charge(night, prices):
+    _free(night.hass, "off")
+    await night.setup(_day(7, 10), soc=80, car="on", **SESSIONS)
+    await night.at(_day(7, 10))
+    # 75 % at 45 %/h is 100 min, plus 10, rounded up to 120: from 08:00
+    assert prices[-1] == []
+    await night.at(_day(7, 15))
+    assert prices[-1] == [
+        {"start": "2026-12-20 08:00:00", "end": "2026-12-20 10:00:00", "buy": 0.6, "sell": 0.6},
+        {"start": "2026-12-20 10:00:00", "end": "2026-12-20 14:00:00", "buy": 0, "sell": 0}]
+    assert night.phase == "idle"
+    await night.at(_day(8, 0))
+    assert (night.phase, night.reserve, night.car) == ("free_export", 5, "off")
+    n = len(prices)
+    await night.set(POWER, 7.0)
+    await night.set(SOC, 30)
+    await night.set(SLOT, "on")  # a car slot does not interrupt the export
+    await night.at(_day(9, 0))
+    assert (night.phase, night.reserve, night.car) == ("free_export", 5, "off")
+    assert len(prices) == n  # prices are not touched while exporting
+    await night.set(SLOT, "off")
+    await night.at(_day(10, 0))
+    assert (night.phase, night.reserve, night.car) == ("slot_charge", 100, "on")
+    assert prices[-1] == [
+        {"start": "2026-12-20 10:00:00", "end": "2026-12-20 14:00:00", "buy": 0, "sell": 0}]
+    await night.at(_day(14, 0))
+    assert (night.phase, night.reserve) == ("idle", 0)
+
+
+async def test_nearly_empty_battery_does_not_export_before_a_free_session(night, prices):
+    _free(night.hass, "off")
+    await night.setup(_day(9, 14), soc=12, **SESSIONS)
+    await night.at(_day(9, 15))
+    assert night.phase == "idle"
+    assert [p["buy"] for p in prices[-1]] == [0]
+
+
+async def test_cancelled_free_session_ends_the_export(night, prices):
+    _free(night.hass, "off")
+    await night.setup(_day(8, 30), phase="free_export", soc=60, reserve=5, power=7, **SESSIONS)
+    night.hass.states.async_set(FREE, "off")  # no session any more
+    await night.at(_day(8, 35))
+    assert (night.phase, night.reserve) == ("idle", 0)
+    assert prices[-1] == []
+
+
+async def test_free_export_does_not_start_in_the_off_peak_window(night, prices):
+    _free(night.hass, "off", "2026-12-20 06:30:00", "2026-12-20 08:00:00")
+    await night.setup(_day(5, 0), phase="final_charge", soc=95, reserve=100, power=-5, **SESSIONS)
+    await night.at(_day(5, 5))
+    assert (night.phase, night.reserve) == ("final_charge", 100)
+    await night.at(_day(5, 30))
+    assert night.phase == "free_export"
+
+
+async def test_saving_session_exports_a_little_then_covers_the_house(night, prices):
+    _saving(night.hass)
+    await night.setup(_day(16, 10), soc=50, car="on", **SESSIONS)
+    await night.at(_day(16, 10))
+    assert prices[-1] == []
+    await night.at(_day(16, 15))
+    assert prices[-1] == [{"start": "2026-12-20 17:00:00", "end": "2026-12-20 18:00:00",
+                           "buy": 0.6, "sell": 0.6}]
+    await night.at(_day(17, 0))
+    assert (night.phase, night.reserve, night.car) == ("saving_export", 0, "off")
+    assert night.hass.states.get(RULE).state == "battery_ok"
+    await night.at(_day(17, 1))
+    await night.set(GRID, -7.0)
+    await night.at(_day(17, 5))
+    assert night.hass.states.get(RULE).state == "battery_ok"
+    await night.at(_day(17, 6, 1))  # exported for 5 minutes
+    assert night.hass.states.get(RULE).state == "pv_only"
+    await night.set(GRID, 0)
+    await night.at(_day(17, 30))
+    assert night.hass.states.get(RULE).state == "pv_only"
+    assert night.phase == "saving_export"
+    await night.at(_day(18, 0))
+    assert night.phase == "idle"
+    assert night.hass.states.get(RULE).state == "battery_ok"
+
+
+async def test_slot_in_a_saving_session_does_not_import(night, prices):
+    """15 Dec: a car slot set the reserve to 100 and imported 4 kW mid-session."""
+    _saving(night.hass, "on")
+    await night.setup(_day(17, 4), phase="saving_export", soc=40, **SESSIONS)
+    await night.set(SLOT, "on")
+    await night.set(CAR, "on")
+    await night.at(_day(17, 5))
+    assert (night.phase, night.reserve, night.car) == ("saving_export", 0, "off")
+    await night.at(_day(18, 0))  # the slot is still on when the session ends
+    assert (night.phase, night.reserve, night.car) == ("slot_charge", 100, "on")
+
+
+async def test_saving_export_that_stops_and_starts_is_still_limited(night, prices):
+    _saving(night.hass, "on")
+    await night.setup(_day(17, 0), soc=50, **SESSIONS)
+    await night.at(_day(17, 0))
+    assert night.phase == "saving_export"
+    await night.at(_day(17, 15))
+    assert night.hass.states.get(RULE).state == "battery_ok"
+    await night.at(_day(17, 20, 1))
+    await night.at(_day(17, 25))
+    assert night.hass.states.get(RULE).state == "pv_only"
+
+
+async def test_export_block_is_lifted_outside_a_session(night, prices):
+    night.hass.states.async_set(RULE, "pv_only")
+    await night.setup(_day(20, 0), soc=50, **SESSIONS)
+    night.hass.states.async_set(RULE, "pv_only")
+    await night.at(_day(20, 5))
+    assert night.hass.states.get(RULE).state == "battery_ok"
+
+
+async def test_failing_price_guide_does_not_stop_the_battery(night, prices):
+    from homeassistant.exceptions import HomeAssistantError
+
+    async def fails(call: ServiceCall) -> None:
+        raise HomeAssistantError("Tesla is down")
+    night.hass.services.async_register("powerwall_price_guide", "set_sessions", fails)
+    _free(night.hass, "on")
+    await night.setup(_day(9, 59), soc=50, **SESSIONS)
+    await night.at(_day(10, 0))
+    assert (night.phase, night.reserve) == ("slot_charge", 100)

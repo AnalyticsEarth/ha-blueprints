@@ -24,6 +24,11 @@ blueprint:
     battery is above a threshold, export until the window starts.
 
 
+    **Optional sessions:** export before a free-electricity session so the
+    battery has room to charge, and export a small amount during a saving
+    session.
+
+
     The automation re-checks every 5 minutes and corrects the reserve if the
     battery is not doing what it should, so a missed or failed cloud call is
     retried. It needs one dropdown helper to remember the night's phase.
@@ -272,6 +277,129 @@ blueprint:
               min: 0
               max: 100
               unit_of_measurement: "%"
+    sessions:
+      name: Free-electricity and saving sessions
+      icon: mdi:calendar-clock
+      collapsed: true
+      input:
+        free_export:
+          name: Export before a free-electricity session
+          description: >-
+            Empty the battery to the level below just before a session, so it
+            can charge for free. Needs the free-electricity calendar, and the
+            option free_export in the phase helper.
+          default: false
+          selector:
+            boolean: {}
+        free_export_keep:
+          name: Keep before a free session
+          description: Stop exporting before a session at this charge.
+          default: 5
+          selector:
+            number:
+              min: 0
+              max: 100
+              unit_of_measurement: "%"
+        export_rate:
+          name: Export rate
+          description: >-
+            How fast the battery empties while exporting, in % per hour. Use a
+            little less than you measure (a 13.5 kWh battery at 7 kW loses
+            about 50 %/h).
+          default: 45
+          selector:
+            number:
+              min: 5
+              max: 100
+              unit_of_measurement: "%/h"
+        saving_session:
+          name: Saving session calendar (optional)
+          description: >-
+            Calendar of joined saving sessions, such as Octopus Energy's
+            *Octoplus Saving Sessions* or *Power Down*. During a session the
+            charger is paused, smart-charging slots do not charge the battery,
+            and a small amount is exported. Needs the option saving_export in
+            the phase helper.
+          default: []
+          selector:
+            entity:
+              filter:
+                - domain: calendar
+        grid_power_sensor:
+          name: Grid power sensor
+          description: >-
+            Below zero while exporting. Used to stop exporting once a saving
+            session has exported for the time below.
+          default: []
+          selector:
+            entity:
+              filter:
+                - domain: sensor
+                  device_class: power
+        saving_export_minutes:
+          name: Saving session export time
+          description: >-
+            Export for this long in a saving session, then only cover the
+            house. A battery exporting 7 kW sends out about 0.6 kWh in 5
+            minutes.
+          default: 5
+          selector:
+            number:
+              min: 1
+              max: 60
+              unit_of_measurement: min
+        export_rule_select:
+          name: Allow export select
+          description: >-
+            The battery's export permission, such as Tesla's *Allow export*.
+            It is blocked after a saving session's export time, and allowed at
+            all other times.
+          default: []
+          selector:
+            entity:
+              filter:
+                - domain: select
+        export_allowed_option:
+          name: Option that allows battery export
+          default: battery_ok
+          selector:
+            text: {}
+        export_blocked_option:
+          name: Option that blocks battery export
+          default: pv_only
+          selector:
+            text: {}
+        session_prices:
+          name: Set session prices
+          description: >-
+            Use the Powerwall Price Guide integration to give the battery a
+            high price while it should export, and a price of zero during
+            free sessions. A Powerwall in time-based control does not export
+            in the daytime without this.
+          default: false
+          selector:
+            boolean: {}
+        session_price:
+          name: Export price
+          description: >-
+            The buy and sell price (per kWh) shown to the battery while it
+            should export. It must be above every normal price.
+          default: 0.6
+          selector:
+            number:
+              min: 0.1
+              max: 5
+              step: 0.05
+              mode: box
+        price_lead_minutes:
+          name: Set prices this long before
+          description: The battery needs time to act on new prices.
+          default: 45
+          selector:
+            number:
+              min: 10
+              max: 180
+              unit_of_measurement: min
     state:
       name: Phase helper
       icon: mdi:form-dropdown
@@ -281,7 +409,8 @@ blueprint:
           description: >-
             A dropdown helper with the options idle, slot_charge,
             evening_export, charge, export and final_charge. The automation
-            uses it to remember where it is in the night.
+            uses it to remember where it is in the night. Add free_export and
+            saving_export if you use those features.
           selector:
             entity:
               filter:
@@ -389,6 +518,7 @@ max_exceeded: silent
 trigger_variables:
   tv_ev_raw: !input ev_power_sensor
   tv_ev_watts: !input ev_charging_watts
+  tv_grid_raw: !input grid_power_sensor
 
 triggers:
   - trigger: time_pattern
@@ -425,6 +555,20 @@ triggers:
       {{ (v * 1000 if state_attr(e, 'unit_of_measurement') == 'kW' else v) >= tv_ev_watts }}{% endif %}
     for: {minutes: 1}
     id: ev
+  - trigger: state
+    entity_id: !input saving_session
+    to: ["on", "off"]
+    id: slot
+  # A saving session has exported for long enough.
+  - trigger: template
+    value_template: >-
+      {% set e = tv_grid_raw if tv_grid_raw is string else (tv_grid_raw | first | default('')) %}
+      {% if e == '' %}false{% else %}
+      {% set v = states(e) | float(0) %}
+      {{ (v if state_attr(e, 'unit_of_measurement') == 'kW' else v / 1000) < -0.2 }}{% endif %}
+    for:
+      minutes: !input saving_export_minutes
+    id: exported
   - trigger: homeassistant
     event: start
     id: ha_start
@@ -520,10 +664,25 @@ variables:
   planned_slot_fallback: !input planned_slot_fallback
   ev_charging_watts: !input ev_charging_watts
   ev_stop_grace_minutes: !input ev_stop_grace_minutes
+  free_export: !input free_export
+  free_export_keep: !input free_export_keep
+  export_rate: !input export_rate
+  saving_raw: !input saving_session
+  grid_raw: !input grid_power_sensor
+  saving_export_minutes: !input saving_export_minutes
+  rule_raw: !input export_rule_select
+  export_allowed_option: !input export_allowed_option
+  export_blocked_option: !input export_blocked_option
+  session_prices: !input session_prices
+  session_price: !input session_price
+  price_lead_minutes: !input price_lead_minutes
 
   power_entity: "{{ power_raw if power_raw is string else (power_raw | first | default('')) }}"
   slot_entity: "{{ slot_raw if slot_raw is string else (slot_raw | first | default('')) }}"
   free_entity: "{{ free_raw if free_raw is string else (free_raw | first | default('')) }}"
+  saving_entity: "{{ saving_raw if saving_raw is string else (saving_raw | first | default('')) }}"
+  grid_entity: "{{ grid_raw if grid_raw is string else (grid_raw | first | default('')) }}"
+  rule_entity: "{{ rule_raw if rule_raw is string else (rule_raw | first | default('')) }}"
   car_entity: "{{ car_raw if car_raw is string else (car_raw | first | default('')) }}"
   plugged_entity: "{{ plugged_raw if plugged_raw is string else (plugged_raw | first | default('')) }}"
   ev_entity: "{{ ev_raw if ev_raw is string else (ev_raw | first | default('')) }}"
@@ -595,6 +754,33 @@ variables:
     {% else %}{{ is_state(free_entity, 'on') }}{% endif %}{% endif %}
   slot_on: "{{ sensor_on or planned_slot_on or free_session_on }}"
 
+  # Seconds until the current or next session starts and ends (-1 = none).
+  saving_starts_in: >-
+    {% set s = as_datetime(state_attr(saving_entity, 'start_time'), none) if saving_entity else none %}
+    {{ (s | as_local - now()).total_seconds() if s is not none else 999999 }}
+  saving_ends_in: >-
+    {% set e = as_datetime(state_attr(saving_entity, 'end_time'), none) if saving_entity else none %}
+    {{ (e | as_local - now()).total_seconds() if e is not none else -1 }}
+  saving_on: "{{ saving_starts_in <= 0 and saving_ends_in > 0 }}"
+  free_starts_in: >-
+    {% set s = as_datetime(state_attr(free_entity, 'start_time'), none) if free_entity else none %}
+    {{ (s | as_local - now()).total_seconds() if s is not none else 999999 }}
+  free_ends_in: >-
+    {% set e = as_datetime(state_attr(free_entity, 'end_time'), none) if free_entity else none %}
+    {{ (e | as_local - now()).total_seconds() if e is not none else -1 }}
+  # Minutes of export needed before the free session, in half hours (0 = none),
+  # so small changes in charge do not move the start time. 10 minutes to spare.
+  free_export_minutes: >-
+    {% set room = soc - [free_export_keep, idle_reserve] | max %}
+    {% if not free_export or not soc_ok or room < min_export %}0{% else %}
+    {{ ((room / export_rate * 60 + 10) / 30) | round(0, 'ceil') * 30 }}{% endif %}
+  free_export_starts_in: "{{ free_starts_in - free_export_minutes * 60 }}"
+  # Once started, it runs until the session starts.
+  free_export_on: >-
+    {{ free_export and free_starts_in > 0
+       and ((phase == 'free_export' and free_starts_in < 43200)
+            or (free_export_minutes > 0 and free_export_starts_in <= 0)) }}
+
   refresh_wanted: >-
     {% if not refresh_dispatches or slot_entity == '' %}false
     {% elif trigger.id == 'refresh' %}true
@@ -622,6 +808,10 @@ variables:
           {% set p = 'final_charge' %}
         {% endif %}
       {% endif %}
+    {% elif saving_on %}
+      {% set p = 'saving_export' %}
+    {% elif free_export_on %}
+      {% set p = 'free_export' %}
     {% elif in_evening and (p == 'evening_export'
           or (trigger.id == 'evening_start' and soc_ok and soc >= evening_soc)) %}
       {% set p = 'evening_export' %}
@@ -633,13 +823,13 @@ variables:
     {{ p }}
   phase_changed: "{{ next_phase != phase }}"
   charging_phase: "{{ next_phase in ['slot_charge', 'charge', 'final_charge'] }}"
-  exporting_phase: "{{ next_phase in ['export', 'evening_export'] }}"
+  exporting_phase: "{{ next_phase in ['export', 'evening_export', 'free_export', 'saving_export'] }}"
 
   export_reserve: >-
     {% set f = (floor_raw / reserve_step) | round(0, 'floor') * reserve_step %}
     {{ [[f, idle_reserve] | max, target] | min | int }}
   desired_reserve: >-
-    {% if charging_phase %}100{% elif next_phase == 'export' %}{{ export_reserve }}{% else %}{{ idle_reserve | int }}{% endif %}
+    {% if charging_phase %}100{% elif next_phase == 'export' %}{{ export_reserve }}{% elif next_phase == 'free_export' %}{{ [free_export_keep, idle_reserve] | max | int }}{% else %}{{ idle_reserve | int }}{% endif %}
   reserve_now: "{{ states(reserve_entity) | float(-1) }}"
 
   # Battery power in kW, positive = discharging.
@@ -652,7 +842,7 @@ variables:
   misbehaving: >-
     {% if phase_changed or discharge_kw == 'none' or phase_age_min < verify_minutes %}false
     {% elif charging_phase %}{{ soc_ok and soc < target - 2 and -(discharge_kw | float) < 0.3 }}
-    {% elif exporting_phase %}{{ soc_ok and soc > desired_reserve | float + 3 and discharge_kw | float < 0.3 }}
+    {% elif exporting_phase and next_phase != 'saving_export' %}{{ soc_ok and soc > desired_reserve | float + 3 and discharge_kw | float < 0.3 }}
     {% else %}false{% endif %}
   send_reserve: >-
     {{ phase_changed or reserve_now != desired_reserve | float or misbehaving }}
@@ -661,6 +851,41 @@ variables:
        and (exporting_phase or (phase_changed and next_phase == 'idle' and pause_car_when_idle)) }}
   car_on_needed: >-
     {{ car_entity != '' and charging_phase and phase_changed and not is_state(car_entity, 'on') }}
+
+  # Battery export is blocked once a saving session has exported enough. The
+  # longer limit covers export that keeps stopping and starting.
+  export_blocked: >-
+    {{ next_phase == 'saving_export' and not phase_changed
+       and (trigger.id == 'exported' or is_state(rule_entity, export_blocked_option)
+            or phase_age_min >= saving_export_minutes * 4) }}
+  export_rule: "{{ export_blocked_option if export_blocked else export_allowed_option }}"
+  rule_needed: >-
+    {{ rule_entity != '' and not is_state(rule_entity, export_rule)
+       and states(rule_entity) not in ['unknown', 'unavailable'] }}
+
+  # Prices for the sessions that start soon, in the order they happen.
+  session_list: >-
+    {% set ns = namespace(l=[]) %}
+    {% set lead = price_lead_minutes * 60 %}
+    {% if saving_ends_in > 0 and saving_starts_in <= lead %}
+      {% set ns.l = ns.l + [{'start': state_attr(saving_entity, 'start_time') | string,
+           'end': state_attr(saving_entity, 'end_time') | string,
+           'buy': session_price, 'sell': session_price}] %}
+    {% endif %}
+    {% if free_ends_in > 0 and free_export_starts_in <= lead %}
+      {% set s = as_datetime(state_attr(free_entity, 'start_time')) | as_local %}
+      {% if free_export_minutes > 0 and free_starts_in > 0 %}
+        {% set ns.l = ns.l + [{'start': (s - timedelta(minutes=free_export_minutes)).strftime('%Y-%m-%d %H:%M:%S'),
+             'end': s.strftime('%Y-%m-%d %H:%M:%S'), 'buy': session_price, 'sell': session_price}] %}
+      {% endif %}
+      {% set ns.l = ns.l + [{'start': s.strftime('%Y-%m-%d %H:%M:%S'),
+           'end': state_attr(free_entity, 'end_time') | string, 'buy': 0, 'sell': 0}] %}
+    {% endif %}
+    {{ ns.l }}
+  # Prices are left alone while a session runs: the integration removes them
+  # when it ends. An empty list also cancels a session that was withdrawn.
+  prices_wanted: >-
+    {{ session_prices and (phase_changed or not (saving_on or free_session_on or phase == 'free_export')) }}
 
 actions:
   - if:
@@ -681,6 +906,26 @@ actions:
       # ends or is re-planned after the refresh is picked up by the slot
       # triggers.
       - stop: Refresh only
+
+  - if:
+      - condition: template
+        value_template: "{{ prices_wanted }}"
+    then:
+      - action: powerwall_price_guide.set_sessions
+        data:
+          sessions: "{{ session_list }}"
+        continue_on_error: true
+
+  - if:
+      - condition: template
+        value_template: "{{ rule_needed }}"
+    then:
+      - action: select.select_option
+        target:
+          entity_id: "{{ rule_entity }}"
+        data:
+          option: "{{ export_rule }}"
+        continue_on_error: true
 
   # Pause the charger before the battery starts exporting.
   - if:
