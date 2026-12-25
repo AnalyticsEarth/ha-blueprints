@@ -185,6 +185,13 @@ to charge for free. The start time comes from the battery's charge and the
 2 hours before the session. It is skipped if there is less than *Smallest
 export worth doing* to export.
 
+So that the house doesn't run from the grid before the session, the export
+stops while there is still charge for it: *Keep for the house* (20 % per hour
+by default) for the time left, on top of *Keep before a free session*, plus 10
+minutes of export because the charge reading can be out of date. The *Allow
+export* select then blocks export and the battery only covers the house until
+the session starts. Without that select, the battery exports all the way down.
+
 **During a saving session** (*Saving session calendar*): the charger is
 paused and smart-charging slots do not charge the battery, so the house does
 not import. The battery exports for *Saving session export time* (5 minutes by
@@ -198,10 +205,11 @@ price guide makes that worthwhile, so in the daytime these features need *Set
 session prices*. It uses the
 [Powerwall Price Guide](https://github.com/AnalyticsEarth/ha-powerwall-price-guide)
 integration to show the battery a high price while it should export and zero
-during a free session. Prices are set 3 hours ahead (*Set prices this
-long before*) and the integration restores the originals afterwards. Don't set
-them so early that a morning session's prices arrive before the night's export
-is over, or the battery may hold its charge for the higher price. If setting prices fails, the rest of the
+during a free session. Prices are set 20 minutes ahead (*Set prices this
+long before*) and the integration restores the originals afterwards. In tests a
+Powerwall acted on new prices within 7 minutes. Don't set them hours ahead:
+with 3 hours' notice it held its charge for the higher price, and the house ran
+from the grid until the export began. If setting prices fails, the rest of the
 automation carries on.
 
 ### Custom action

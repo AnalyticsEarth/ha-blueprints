@@ -781,19 +781,19 @@ async def test_failing_price_guide_does_not_stop_the_battery(night, prices):
     assert (night.phase, night.reserve) == ("slot_charge", 100)
 
 
-async def test_prices_are_sent_three_hours_ahead_by_default(night, prices):
+async def test_prices_are_sent_20_minutes_ahead_by_default(night, prices):
     _saving(night.hass)
     inputs = {k: v for k, v in SESSIONS.items() if k != "price_lead_minutes"}
-    await night.setup(_day(13, 50), soc=50, **inputs)
-    await night.at(_day(13, 55))
+    await night.setup(_day(16, 30), soc=50, **inputs)
+    await night.at(_day(16, 35))
     assert prices[-1] == []
-    await night.at(_day(14, 0))
+    await night.at(_day(16, 40))
     assert len(prices[-1]) == 1
 
 
 async def test_morning_prices_sent_during_the_final_charge_do_not_disturb_it(night, prices):
     _free(night.hass, "off")
-    inputs = {k: v for k, v in SESSIONS.items() if k != "price_lead_minutes"}
+    inputs = {**SESSIONS, "price_lead_minutes": 180}
     await night.setup(_day(4, 55), phase="final_charge", soc=92, reserve=100, power=-5,
                       car="on", **{**inputs, "export_rate": 55})
     await night.at(_day(4, 55))
@@ -807,4 +807,57 @@ async def test_morning_prices_sent_during_the_final_charge_do_not_disturb_it(nig
         await night.at(_day(hh, mm))
         assert [p["start"][11:16] for p in prices[-1]] == ["08:00", "10:00"]
     await night.at(_day(8, 0))
+    assert night.phase == "free_export"
+
+
+async def test_morning_export_prices_are_sent_20_minutes_ahead_by_default(night, prices):
+    _free(night.hass, "off")
+    inputs = {k: v for k, v in SESSIONS.items() if k != "price_lead_minutes"}
+    await night.setup(_day(7, 30), soc=89, **{**inputs, "export_rate": 55})
+    await night.at(_day(7, 35))
+    assert prices[-1] == []
+    await night.at(_day(7, 40))
+    assert [p["start"][11:16] for p in prices[-1]] == ["08:00", "10:00"]
+    assert night.phase == "idle"
+    await night.at(_day(8, 0))
+    assert night.phase == "free_export"
+
+
+async def test_export_before_a_free_session_leaves_enough_for_the_house(night, prices):
+    _free(night.hass, "off")
+    rule = lambda: night.hass.states.get(RULE).state  # noqa: E731
+    await night.setup(_day(7, 55), soc=80, **SESSIONS)
+    await night.at(_day(8, 0))
+    assert (night.phase, rule()) == ("free_export", "battery_ok")
+    await night.set(POWER, 7.0)
+    await night.set(SOC, 35)
+    await night.at(_day(9, 0))  # 5 + 20 for the house + 7.5 to spare = 32.5 %
+    assert rule() == "battery_ok"
+    await night.set(SOC, 30)
+    await night.at(_day(9, 5))
+    assert (night.phase, night.reserve, rule()) == ("free_export", 5, "pv_only")
+    n = len(night.reserve_calls)
+    await night.set(POWER, 0.2)
+    await night.set(SOC, 28)
+    await night.at(_day(9, 30))  # above the level for 09:30, but it stays blocked
+    assert (night.phase, rule(), len(night.reserve_calls)) == ("free_export", "pv_only", n)
+    await night.at(_day(10, 0))
+    assert (night.phase, night.reserve, rule()) == ("slot_charge", 100, "battery_ok")
+
+
+async def test_no_export_before_a_free_session_if_the_house_needs_the_charge(night, prices):
+    _free(night.hass, "off")
+    await night.setup(_day(8, 55), soc=30, **SESSIONS)
+    for hh, mm in ((9, 0), (9, 30), (9, 55)):
+        await night.at(_day(hh, mm))
+        assert night.phase == "idle"
+    assert [p["buy"] for p in prices[-1]] == [0]
+
+
+async def test_without_a_house_allowance_it_exports_down_to_the_keep_level(night, prices):
+    _free(night.hass, "off")
+    await night.setup(_day(9, 0), phase="free_export", soc=12, reserve=5, power=7,
+                      **SESSIONS, house_allowance=0)
+    await night.at(_day(9, 5))
+    assert night.hass.states.get(RULE).state == "battery_ok"
     assert night.phase == "free_export"

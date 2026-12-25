@@ -300,6 +300,19 @@ blueprint:
               min: 0
               max: 100
               unit_of_measurement: "%"
+        house_allowance:
+          name: Keep for the house
+          description: >-
+            Charge to keep for the house for each hour left before a free
+            session, in % per hour. The export stops when only this is left,
+            and the battery runs the house until the session starts. Needs
+            *Allow export select*. On a 13.5 kWh battery, 1 kW is about 8 %/h.
+          default: 20
+          selector:
+            number:
+              min: 0
+              max: 100
+              unit_of_measurement: "%/h"
         export_rate:
           name: Export rate
           description: >-
@@ -352,8 +365,9 @@ blueprint:
           name: Allow export select
           description: >-
             The battery's export permission, such as Tesla's *Allow export*.
-            It is blocked after a saving session's export time, and allowed at
-            all other times.
+            It is blocked after a saving session's export time, and once the
+            export before a free session has left enough for the house. It is
+            allowed at all other times.
           default: []
           selector:
             entity:
@@ -394,10 +408,10 @@ blueprint:
         price_lead_minutes:
           name: Set prices this long before
           description: >-
-            The battery needs time to act on new prices. Avoid sending the
-            prices for a morning session before the night's export is over, or
-            the battery may hold its charge for the higher price.
-          default: 180
+            The battery needs a few minutes to act on new prices. Once it has
+            them, it may hold its charge for the higher price while the house
+            uses the grid, so keep this short.
+          default: 20
           selector:
             number:
               min: 10
@@ -670,6 +684,7 @@ variables:
   free_export: !input free_export
   free_export_keep: !input free_export_keep
   export_rate: !input export_rate
+  house_allowance: !input house_allowance
   saving_raw: !input saving_session
   grid_raw: !input grid_power_sensor
   saving_export_minutes: !input saving_export_minutes
@@ -775,8 +790,8 @@ variables:
   # so small changes in charge do not move the start time. 10 minutes to spare.
   free_export_minutes: >-
     {% set room = soc - [free_export_keep, idle_reserve] | max %}
-    {% if not free_export or not soc_ok or room < min_export %}0{% else %}
-    {{ ((room / export_rate * 60 + 10) / 30) | round(0, 'ceil') * 30 }}{% endif %}
+    {% set m = ((room / export_rate * 60 + 10) / 30) | round(0, 'ceil') * 30 %}
+    {{ m if free_export and soc_ok and room - house_allowance * m / 60 >= min_export else 0 }}
   free_export_starts_in: "{{ free_starts_in - free_export_minutes * 60 }}"
   # Once started, it runs until the session starts.
   free_export_on: >-
@@ -842,10 +857,26 @@ variables:
     {{ -p if not charging_is_negative else p }}{% endif %}
   phase_age_min: >-
     {{ ((now() - states[phase_entity].last_changed).total_seconds() / 60) if states[phase_entity] else 0 }}
+  # The charge the house needs until the free session starts. The extra 10
+  # minutes of export cover an old charge reading and the wait for the next check.
+  house_floor: >-
+    {{ [free_export_keep, idle_reserve] | max + house_allowance * free_starts_in / 3600
+       + export_rate / 6 }}
+  # Battery export is blocked once a saving session has exported enough (the
+  # longer limit covers export that keeps stopping and starting), and once only
+  # the house's share is left before a free session. It then stays blocked.
+  export_blocked: >-
+    {{ not phase_changed
+       and ((next_phase == 'saving_export'
+             and (trigger.id == 'exported' or is_state(rule_entity, export_blocked_option)
+                  or phase_age_min >= saving_export_minutes * 4))
+            or (next_phase == 'free_export'
+                and (is_state(rule_entity, export_blocked_option)
+                     or (house_allowance > 0 and soc_ok and soc <= house_floor)))) }}
   misbehaving: >-
     {% if phase_changed or discharge_kw == 'none' or phase_age_min < verify_minutes %}false
     {% elif charging_phase %}{{ soc_ok and soc < target - 2 and -(discharge_kw | float) < 0.3 }}
-    {% elif exporting_phase and next_phase != 'saving_export' %}{{ soc_ok and soc > desired_reserve | float + 3 and discharge_kw | float < 0.3 }}
+    {% elif exporting_phase and next_phase != 'saving_export' and not export_blocked %}{{ soc_ok and soc > desired_reserve | float + 3 and discharge_kw | float < 0.3 }}
     {% else %}false{% endif %}
   send_reserve: >-
     {{ phase_changed or reserve_now != desired_reserve | float or misbehaving }}
@@ -855,12 +886,6 @@ variables:
   car_on_needed: >-
     {{ car_entity != '' and charging_phase and phase_changed and not is_state(car_entity, 'on') }}
 
-  # Battery export is blocked once a saving session has exported enough. The
-  # longer limit covers export that keeps stopping and starting.
-  export_blocked: >-
-    {{ next_phase == 'saving_export' and not phase_changed
-       and (trigger.id == 'exported' or is_state(rule_entity, export_blocked_option)
-            or phase_age_min >= saving_export_minutes * 4) }}
   export_rule: "{{ export_blocked_option if export_blocked else export_allowed_option }}"
   rule_needed: >-
     {{ rule_entity != '' and not is_state(rule_entity, export_rule)
