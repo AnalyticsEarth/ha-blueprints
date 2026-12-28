@@ -1,5 +1,15 @@
 # Changelog
 
+## 2026-12-27 (energy)
+
+### Added
+
+- **Home battery off-peak charge and export cycle**: optional *Keep in the
+  evening* and *Evening use by the house*. Battery export is blocked in the
+  hours before the window once only enough charge is left to run the house, so
+  an evening export does not end with the house on peak-rate electricity. Off
+  by default; needs the *Allow export* select.
+
 ## 2026-12-24 (energy)
 
 ### Added

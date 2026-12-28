@@ -277,6 +277,31 @@ blueprint:
               min: 0
               max: 100
               unit_of_measurement: "%"
+        evening_keep:
+          name: Keep in the evening
+          description: >-
+            Charge to have left when the window starts. In the last 4 hours
+            before the window, battery export is blocked once only this and
+            the allowance below are left, so the house does not use the grid
+            at the peak rate. It also stops exports the battery starts by
+            itself. Needs *Allow export select*. 0 turns it off.
+          default: 0
+          selector:
+            number:
+              min: 0
+              max: 100
+              unit_of_measurement: "%"
+        evening_allowance:
+          name: Evening use by the house
+          description: >-
+            Charge to keep for the house for each hour left before the window
+            starts, in % per hour. On a 13.5 kWh battery, 1 kW is about 8 %/h.
+          default: 10
+          selector:
+            number:
+              min: 0
+              max: 100
+              unit_of_measurement: "%/h"
     sessions:
       name: Free-electricity and saving sessions
       icon: mdi:calendar-clock
@@ -365,9 +390,9 @@ blueprint:
           name: Allow export select
           description: >-
             The battery's export permission, such as Tesla's *Allow export*.
-            It is blocked after a saving session's export time, and once the
-            export before a free session has left enough for the house. It is
-            allowed at all other times.
+            It is blocked after a saving session's export time, and once an
+            export before a free session or in the evening has left enough for
+            the house. It is allowed at all other times.
           default: []
           selector:
             entity:
@@ -670,6 +695,8 @@ variables:
   evening_export: !input evening_export
   evening_txt: !input evening_export_time
   evening_soc: !input evening_export_soc
+  evening_keep: !input evening_keep
+  evening_allowance: !input evening_allowance
   phase_entity: !input phase_helper
   refresh_dispatches: !input refresh_dispatches
   plugged_raw: !input car_plugged_sensor
@@ -862,11 +889,21 @@ variables:
   house_floor: >-
     {{ [free_export_keep, idle_reserve] | max + house_allowance * free_starts_in / 3600
        + export_rate / 6 }}
+  # In the 4 hours before the window, the charge to keep for the house, with the
+  # same 10 minutes of export to spare. Export is allowed again only if the
+  # battery is well above this, so the permission does not keep changing.
+  evening_floor: >-
+    {{ evening_keep + evening_allowance * ((ws_min - now_min) % 1440) / 60 + export_rate / 6 }}
+  evening_blocked: >-
+    {{ evening_keep > 0 and rule_entity != "" and not in_window and ((ws_min - now_min) % 1440) <= 240
+       and next_phase in ['idle', 'evening_export'] and soc_ok
+       and soc <= evening_floor
+                  + (min_export if is_state(rule_entity, export_blocked_option) else 0) }}
   # Battery export is blocked once a saving session has exported enough (the
   # longer limit covers export that keeps stopping and starting), and once only
   # the house's share is left before a free session. It then stays blocked.
   export_blocked: >-
-    {{ not phase_changed
+    {{ evening_blocked or not phase_changed
        and ((next_phase == 'saving_export'
              and (trigger.id == 'exported' or is_state(rule_entity, export_blocked_option)
                   or phase_age_min >= saving_export_minutes * 4))

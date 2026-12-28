@@ -174,6 +174,21 @@ In one test, a high price for most of the night made the Powerwall hold its
 charge during an evening high-price period, probably because selling then no
 longer looked better than selling later.
 
+### Keeping charge for the evening
+
+A high evening price can make the battery export until it is almost empty, and
+the house then uses the grid at the peak rate until the window starts. Set
+*Keep in the evening* (off by default, 10 % is a good start) to prevent that.
+In the last 4 hours before the window, the *Allow export* select blocks export
+once the battery is down to this level, plus *Evening use by the house* (10 %
+per hour by default) for the time left, plus 10 minutes of export because the
+charge reading can be out of date. The battery then only covers the house.
+
+This also stops exports the battery starts by itself, not just the
+`evening_export` phase. Export is allowed again if a smart-charging slot
+starts, if the battery rises well above the level, and when the window starts.
+It cannot help on a day when the house alone empties the battery.
+
 ### Exporting around sessions
 
 These are off by default. They need the matching options in the phase helper.

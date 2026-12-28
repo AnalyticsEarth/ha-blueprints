@@ -861,3 +861,75 @@ async def test_without_a_house_allowance_it_exports_down_to_the_keep_level(night
     await night.at(_day(9, 5))
     assert night.hass.states.get(RULE).state == "battery_ok"
     assert night.phase == "free_export"
+
+
+EVENING = {"export_rule_select": RULE, "export_rate": 55, "evening_keep": 10}
+
+
+def _rule(night) -> str:
+    return night.hass.states.get(RULE).state
+
+
+async def test_evening_buffer_stops_an_export_the_battery_started_itself(night, prices):
+    await night.setup(_at(21, 55), soc=39, power=7.0, **EVENING)
+    await night.at(_at(22, 0))  # 10 + 10 x 1.5 h + 9.2 to spare = 34.2 %
+    assert (night.phase, _rule(night)) == ("idle", "battery_ok")
+    await night.set(SOC, 33)
+    await night.at(_at(22, 5))
+    assert (night.phase, night.reserve, _rule(night)) == ("idle", 0, "pv_only")
+    await night.set(POWER, 0.7)
+    await night.set(SOC, 30)
+    await night.at(_at(22, 30))  # above the level (29.2 %), but not by enough
+    assert _rule(night) == "pv_only"
+    await night.at(_at(23, 30))
+    assert (night.phase, night.reserve, _rule(night)) == ("charge", 100, "battery_ok")
+
+
+async def test_evening_buffer_stops_the_evening_export_without_resending(night, prices):
+    await night.setup(_at(22, 32, 30), soc=60, **EVENING, evening_export=True,
+                      evening_export_time="22:33:00", evening_export_soc=40)
+    await night.at(_at(22, 33))
+    assert (night.phase, _rule(night)) == ("evening_export", "battery_ok")
+    await night.set(SOC, 25)
+    await night.at(_at(22, 50))
+    assert (night.phase, _rule(night)) == ("evening_export", "pv_only")
+    n = len(night.reserve_calls)
+    await night.set(POWER, 0.0)
+    await night.at(_at(23, 5))
+    assert len(night.reserve_calls) == n  # not exporting is expected here
+
+
+async def test_evening_buffer_allows_export_again_after_a_slot_refills_the_battery(night, prices):
+    await night.setup(_at(20, 55), soc=30, **EVENING)
+    await night.at(_at(21, 0))
+    assert _rule(night) == "pv_only"
+    await night.set(SLOT, "on")
+    assert (night.phase, _rule(night)) == ("slot_charge", "battery_ok")
+    await night.set(SOC, 80)
+    await night.set(SLOT, "off")
+    await night.at(_at(21, 30))
+    assert (night.phase, _rule(night)) == ("idle", "battery_ok")
+
+
+async def test_evening_buffer_only_applies_in_the_last_four_hours(night, prices):
+    await night.setup(_at(19, 20), soc=20, **EVENING)
+    await night.at(_at(19, 25))
+    assert _rule(night) == "battery_ok"
+    await night.at(_at(19, 30))
+    assert _rule(night) == "pv_only"
+    await night.set(SOC, 70)  # well above the level: allowed again
+    await night.at(_at(19, 35))
+    assert _rule(night) == "battery_ok"
+
+
+async def test_evening_buffer_is_off_by_default(night, prices):
+    await night.setup(_at(22, 55), soc=3, **{**EVENING, "evening_keep": 0})
+    await night.at(_at(23, 0))
+    assert _rule(night) == "battery_ok"
+
+
+async def test_evening_buffer_waits_for_a_valid_charge_reading(night, prices):
+    await night.setup(_at(22, 55), soc=60, **EVENING)
+    await night.set(SOC, "unavailable")
+    await night.at(_at(23, 0))
+    assert _rule(night) == "battery_ok"
