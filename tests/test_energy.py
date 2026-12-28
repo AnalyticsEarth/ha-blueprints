@@ -933,3 +933,51 @@ async def test_evening_buffer_waits_for_a_valid_charge_reading(night, prices):
     await night.set(SOC, "unavailable")
     await night.at(_at(23, 0))
     assert _rule(night) == "battery_ok"
+
+
+async def test_slot_ends_when_the_car_stops_although_the_sensor_stays_on(night):
+    """27 Dec: the car stopped at 18:00, the sensor at 18:30, at the peak rate."""
+    await night.setup(_at(17, 0), phase="slot_charge", soc=100, reserve=100, slot="on",
+                      car="on", ev=7000)
+    await night.at(_at(17, 30))
+    assert (night.phase, night.reserve) == ("slot_charge", 100)
+    await night.at(_at(17, 59))
+    await night.set(EV, 0)
+    await night.at(_at(18, 5))
+    assert night.phase == "slot_charge"  # within the grace
+    await night.at(_at(18, 10))
+    assert (night.phase, night.reserve, night.car) == ("idle", 0, "off")
+    await night.at(_at(18, 15))  # the sensor is still on: it does not start again
+    assert night.phase == "idle"
+    await night.set(EV, 7000)  # unless the car does
+    await night.at(_at(18, 20))
+    assert (night.phase, night.reserve) == ("slot_charge", 100)
+
+
+async def test_slot_waits_for_the_car_to_start(night):
+    await night.setup(_at(14, 0), soc=50)
+    await night.at(_at(15, 0))
+    await night.set(SLOT, "on")
+    assert (night.phase, night.car) == ("slot_charge", "on")
+    await night.at(_at(15, 5))
+    assert night.phase == "slot_charge"
+    await night.at(_at(15, 10))  # no car by now
+    assert (night.phase, night.reserve) == ("idle", 0)
+
+
+async def test_slot_after_a_saving_session_ends_if_the_car_does_not_start(night, prices):
+    _saving(night.hass, "on")
+    await night.setup(_day(17, 4), phase="saving_export", soc=40, slot="on", **SESSIONS)
+    await night.at(_day(18, 0))
+    assert (night.phase, night.car) == ("slot_charge", "on")
+    await night.at(_day(18, 5))
+    assert night.phase == "slot_charge"
+    await night.at(_day(18, 15))
+    assert (night.phase, night.reserve) == ("idle", 0)
+
+
+async def test_slot_follows_the_sensor_without_charger_power(night):
+    await night.setup(_at(15, 0), phase="slot_charge", soc=50, reserve=100, slot="on", car="on")
+    await night.set(EV, "unavailable")
+    await night.at(_at(15, 40))
+    assert (night.phase, night.reserve) == ("slot_charge", 100)

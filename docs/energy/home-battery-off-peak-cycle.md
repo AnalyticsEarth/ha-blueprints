@@ -149,6 +149,16 @@ Inside the off-peak window this check makes no difference, so the car is
 still paused while the battery exports. Turn off *Count planned slots while
 the car charges* to rely on the dispatching sensor alone.
 
+### When a slot ends
+
+The dispatching sensor can stay on for up to half an hour after the car's last
+slot. Octopus then charges the peak rate, while the battery sits at a reserve
+of 100 and the house (or the battery) uses the grid. With the *Charger power
+sensor* selected, a slot ends once the car has stopped drawing power for the
+*Charging pause grace*, and starts again if the car does. The car also has that
+long to start at the beginning of a slot. If the power reading is unavailable,
+the sensor decides.
+
 ### Free-electricity sessions
 
 If you select a *Free-electricity session* calendar or binary sensor, a
@@ -188,6 +198,10 @@ This also stops exports the battery starts by itself, not just the
 `evening_export` phase. Export is allowed again if a smart-charging slot
 starts, if the battery rises well above the level, and when the window starts.
 It cannot help on a day when the house alone empties the battery.
+
+Allow for a heavy load late in the evening, and for a low charge reading that
+is too high. On one evening 25 % turned out to hold about 1.6 kWh, half of what
+it should. 15 % for each setting covered all six evenings it was replayed against.
 
 ### Exporting around sessions
 

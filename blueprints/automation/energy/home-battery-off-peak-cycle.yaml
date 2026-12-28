@@ -152,9 +152,11 @@ blueprint:
         ev_power_sensor:
           name: Charger power sensor (optional)
           description: >-
-            The power the car is drawing (W or kW). With *Count planned slots
-            while the car charges*, a planned slot counts as active once the
-            car is drawing power, even if the slot sensor stays off.
+            The power the car is drawing (W or kW). A slot then ends when the
+            car stops charging, even if the slot sensor stays on. With *Count
+            planned slots while the car charges*, a planned slot also counts
+            as active once the car is drawing power, even if the slot sensor
+            stays off.
           default: []
           selector:
             entity:
@@ -186,9 +188,11 @@ blueprint:
         ev_stop_grace_minutes:
           name: Charging pause grace
           description: >-
-            Once a planned slot has counted, it keeps counting through a pause
-            in charging of up to this long, so a short dip does not stop the
-            battery charging or pause the charger.
+            A slot keeps counting through a pause in charging of up to this
+            long, so a short dip does not stop the battery charging or pause
+            the charger. After that the slot is treated as over, even if the
+            slot sensor is still on, until the car draws power again. The car
+            also has this long to start at the beginning of a slot.
           default: 10
           selector:
             number:
@@ -797,7 +801,19 @@ variables:
     {% set e = as_datetime(state_attr(free_entity, 'end_time'), none) %}
     {% if s is not none and e is not none %}{{ s | as_local <= now() and now() < e | as_local }}
     {% else %}{{ is_state(free_entity, 'on') }}{% endif %}{% endif %}
-  slot_on: "{{ sensor_on or planned_slot_on or free_session_on }}"
+  # The slot sensor can stay on for up to half an hour after the car's last
+  # slot, when the house already pays the peak rate. So it only counts while
+  # the car draws power, or within the grace time of the slot starting or the
+  # car stopping. It also counts straight after an export, when this automation
+  # had paused the charger. Without a charger power sensor it always counts.
+  sensor_slot_on: >-
+    {{ sensor_on and (ev_entity == '' or ev_watts < 0 or ev_charging
+         or ev_quiet_minutes < ev_stop_grace_minutes
+         or (now() - states[slot_entity].last_changed).total_seconds() / 60 < ev_stop_grace_minutes
+         or phase in ['evening_export', 'free_export', 'saving_export']
+         or (phase == 'slot_charge'
+             and (now() - states[phase_entity].last_changed).total_seconds() / 60 < ev_stop_grace_minutes)) }}
+  slot_on: "{{ sensor_slot_on or planned_slot_on or free_session_on }}"
 
   # Seconds until the current or next session starts and ends (-1 = none).
   saving_starts_in: >-

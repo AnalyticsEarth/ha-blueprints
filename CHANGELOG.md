@@ -10,6 +10,13 @@
   an evening export does not end with the house on peak-rate electricity. Off
   by default; needs the *Allow export* select.
 
+### Fixed
+
+- **Home battery off-peak charge and export cycle**: with a *Charger power
+  sensor*, a smart-charging slot now ends when the car stops charging. The
+  Octopus dispatching sensor can stay on for another half hour at the peak
+  rate, and the house ran from the grid until it turned off.
+
 ## 2026-12-24 (energy)
 
 ### Added
